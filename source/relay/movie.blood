@@ -80,7 +80,7 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
     if relay.layout.size==0 {relay.layout=load_movie(mut t)?}
     let size=relay.layout.size
     let .Some(span)=delivery.movie_range(q.range,size) else {
-        let _=transmit(conn,"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",cancel)
+        let _=transmit(conn,"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",cancel)
         return false
     }
     let pos=0u64
