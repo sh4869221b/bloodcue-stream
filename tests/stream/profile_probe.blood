@@ -1,5 +1,68 @@
 namespace player
 
+// Exercise the actual grant and relay handoff even when a CI runner has
+// no audio device. The separate HLS journey also exercises the decoder.
+priv fn automatic_source_probe(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if app.m.media=="" {
+        request_media(mut app,q.media,.Demo)
+        app.m.pending_demo=true
+        if !wait_playing(mut app) || !test_click(mut app,PAUSE) {return false}
+        app.m.demo=false
+    }
+    queue_watch(mut app,"sm9","合成テスト",0)
+    let until=Win.ticks()+10000
+    while app.connection is .None && app.sources.wanted is .Some(_) && Win.ticks()<until {
+        service_watch(mut app,false)
+        Win.sleep(5)
+    }
+    let .Some(input)=app.connection.take() else {return false}
+    let .Some(plan)=move input.comments else {return false}
+    if !usable_plan(plan,"sm9",issued_login(app.account),Win.ticks()) {return false}
+    let .Some(.Ready(after))=relay_state(app.sources.stage.job) else {return false}
+    if after.comments is .Some(_) || after.url!=input.url {return false}
+    cancel_open(mut app)
+    drop_stage(mut app)
+    app.sources.wanted=.None
+    app.m.watch_id="sm9"
+    app.m.video_id="sm9"
+    begin_comments(mut app)
+    app.flow.playback=.Some(move plan)
+    if !wait_ordinary(mut app) || app.flow.playback is .Some(_) {return false}
+    app.m.watch_id=""
+    log("probe=consumed-playback-plan")
+    true
+}
+
+priv fn automatic_transport_probe(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    for id in ["sm19","sm20","sm14"] {
+        app.m.watch_id=id.clone()
+        app.m.video_id=id.clone()
+        begin_comments(mut app)
+        let raw=PROBE_WATCH.replace("sm9",id).replace("mock","retired-$id")
+        app.flow.playback=playback_comments(raw,id,issued_login(app.account),Win.ticks())
+        if app.flow.playback is .None || !wait_ordinary(mut app) || !signed_in(app.account) {return false}
+        if id=="sm14" {
+            if app.m.rows.len()!=0 || app.flow.warning!=browse.problem(.Busy) {return false}
+        } else if !ordinary_row(app,.Session,"signed-$id") {return false}
+        app.m.watch_id=""
+    }
+    log("probe=reused-key-refresh-once-never-on-limit")
+    queue_watch(mut app,"sm17","合成テスト",0)
+    let until=Win.ticks()+10000
+    while app.connection is .None && app.sources.wanted is .Some(_) && Win.ticks()<until {
+        service_watch(mut app,false)
+        Win.sleep(5)
+    }
+    let .Some(input)=app.connection.take() else {return false}
+    if input.login is .Some(_) || signed_in(app.account) || app.m.login_status!=WEB_EXPIRED ||
+        input.id!="sm17" || input.comments is .None || !no_browser(app) {return false}
+    cancel_open(mut app)
+    drop_stage(mut app)
+    app.sources.wanted=.None
+    log("probe=expired-stream-initial-public-retry")
+    true
+}
+
 priv fn session_source_probe(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     app.m.lib.prefs.thumbs=false
     visit(mut app,browse.Route {section:.Search,key:"合成データ"})
@@ -21,7 +84,7 @@ priv fn session_source_probe(mut app:App) -> bool needs {Win,Callbacks,Com,std.U
 
 priv fn cleared_session(app:App) -> bool needs {Win} {
     !signed_in(app.account) && app.account.current is .None && app.account.store.raw=="{}" &&
-        !app.m.config.restore_login && app.m.login_status==WEB_NEED_LOGIN &&
+        !app.m.config.restore_login && app.m.login_status==WEB_EXPIRED &&
         !app.m.lib.loading && app.m.lib.visible.len()==0 && !modal(app.m) &&
         app.m.collection.page.items.len()==0 && app.m.collection.trail.entries.len()==0 &&
         app.sources.catalog.thread==0 && app.account.checking.thread==0 && app.request is .Idle && no_browser(app)

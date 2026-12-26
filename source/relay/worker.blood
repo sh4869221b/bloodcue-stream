@@ -2,14 +2,19 @@ namespace player
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
-priv struct PlayQuery { id:str,quality:delivery.Quality,login:Option<ProtectedLogin>=.None,notice:u64=0 }
+priv struct PlayQuery {
+    id:str,quality:delivery.Quality,login:Option<ProtectedLogin>=.None,notice:u64=0
+    revision:Option<u64>=.None
+}
 
 @derive(std.Json)
-priv enum RelayState { Ready(str),Failed(browse.Failure) }
+priv struct RelayReady {url:str,comments:Option<PlaybackComments>=.None}
+@derive(std.Json)
+priv enum RelayState { Ready(RelayReady),Failed(browse.Failure) }
+priv const RELAY_MESSAGE_LIMIT:u64=262144
 
-/// A relay owns a single, immutable ready message until cancellation.
-/// The lock also serializes cancellation with publication. Only collect()
-/// frees the buffer, after the relay and its WinHTTP requests have exited.
+/// A relay publishes once. The UI consumes the optional comment plan
+/// when it takes the local URL. Only collect() frees the output buffer.
 priv fn publish_relay(block:u64,state:RelayState) needs {Win,std.Unsafe} {
     Win.srw_lock(block+COMMIT_LOCK)
     defer {Win.srw_unlock(block+COMMIT_LOCK)}
@@ -19,22 +24,33 @@ priv fn publish_relay(block:u64,state:RelayState) needs {Win,std.Unsafe} {
 }
 priv fn relay_state(job:Job) -> Option<RelayState> needs {Win,std.Unsafe} {
     if job.thread==0 || job.gate==0 {return .None}
-    let bytes:Vec<u8>=[]
     Win.srw_lock(job.gate)
-    let header=std.ffi.Ptr.from_raw<u64>(job.block)
+    defer {Win.srw_unlock(job.gate)}
+    let header=std.ffi.MutPtr.from_raw<u64>(job.block)
     let n=header.read_at(1)
     let ptr=header.read_at(2)
-    if ptr!=0 && n>0 && n<4096 {
-        bytes=Vec.filled<u8>(n,0)
+    if ptr!=0 {
+        if n==0 || n>RELAY_MESSAGE_LIMIT {return .Some(.Failed(.Invalid))}
+        let bytes=Vec.filled<u8>(n,0)
         Win.copy_out(mut bytes,ptr,n)
+        let state=std.json.decode_bytes<RelayState>(bytes) ?? return .Some(.Failed(.Invalid))
+        if state is .Ready(ready) && ready.comments is .Some(_) {
+            // Keep just the loopback address for subsequent status checks.
+            // The projected key doesn't need to live as long as the relay.
+            let compact=std.json.encode(RelayState.Ready(RelayReady {url:ready.url.clone()}))
+            if compact.len()>n {return .Some(.Failed(.Invalid))}
+            bytes.zeroize()
+            Win.copy_in(ptr,bytes,n)
+            Win.copy_in(ptr,compact,compact.len())
+            header.write_at(1,compact.len())
+        }
+        return .Some(move state)
     }
-    Win.srw_unlock(job.gate)
-    if bytes.len()!=0 {return .Some(std.json.decode_bytes<RelayState>(bytes) ?? .Failed(.Invalid))}
     if ready_job(job) {return .Some(.Failed(.Network))}
     .None
 }
 
-priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64) needs {Win,StreamNet,Fragments,Cng,std.Unsafe} fails {browse.Failure} {
+priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64,move comments:Option<PlaybackComments>) needs {Win,StreamNet,Fragments,Cng,std.Unsafe} fails {browse.Failure} {
     let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
     let secret=random_job_key()
     if secret.len()!=64 {fail .Network}
@@ -48,7 +64,7 @@ priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64) needs {Win,Str
     let .Some(t)=delivery.routes(root,port,secret[0..48].clone()) else {fail .Invalid}
     let relay=MovieRelay {}
     defer {close_transfers(relay.clients);close_keys(mut relay.keys)}
-    publish_relay(block,.Ready(delivery.link(t,0)))
+    publish_relay(block,.Ready(RelayReady {url:delivery.link(t,0),comments:move comments}))
     while !cancelled(cancel) {
         // WSAPOLLFD = SOCKET, POLLRDNORM, revents, alignment padding.
         let fields:[u64;2]=[fd,256]

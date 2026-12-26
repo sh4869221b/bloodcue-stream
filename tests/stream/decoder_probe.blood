@@ -39,8 +39,8 @@ priv fn probe_decoder(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     let start=Win.ticks()
     while Win.ticks()-start<5000 {
         if relay_state(job) is .Some(state) {
-            let .Ready(url)=state else {return 98u8}
-            return decode_stream(url)
+            let .Ready(endpoint)=state else {return 98u8}
+            return decode_stream(endpoint.url)
         }
         Win.sleep(20)
     }

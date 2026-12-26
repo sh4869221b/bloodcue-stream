@@ -63,7 +63,9 @@ priv fn probe_journey(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if !post_click(app.s,THUMB_ID,true) || !wait_playing(mut app) {return 104u8}
     if app.m.watch_id!="sm9" || app.m.demo || app.sources.live.thread==0 || app.p.t.state!=.Playing ||
         app.p.t.source!=.Voice || !app.p.audio_ok || !app.p.a.running || app.p.t.media==0 || app.p.v.uploaded<2 {return 105u8}
-    if app.m.rows.len()!=2 || app.m.heat.counts.len()==0 || app.p.overlay.track.cues.len()!=2 || !no_browser(app) {return 106u8}
+    if app.m.rows.len()!=2 || app.m.heat.counts.len()==0 || app.p.overlay.track.cues.len()!=2 || !no_browser(app) ||
+        app.flow.source!=.Loaded(.Session) || app.flow.display_login!=issued_login(app.account) ||
+        app.saves.last!=0 || app.flow.seed || app.flow.playback is .Some(_) {return 106u8}
     log("journey=double-click-native-stream-audio-comments")
     if !check_quality(mut app) {return 107u8}
     app.request=.Account(.Logout)
@@ -74,6 +76,7 @@ priv fn probe_journey(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if !wait_playing(mut app) || app.m.watch_id!="sm9" ||
         app.p.t.state!=.Playing || !app.p.audio_ok || app.p.t.source!=.Voice || app.p.t.media==0 ||
         app.m.rows.len()!=2 || app.sources.live_login is .Some(_) || signed_in(app.account) ||
+        app.flow.source!=.Loaded(.Public) || app.flow.playback is .Some(_) || app.saves.last!=1 ||
         !no_browser(app) {return 124u8}
     log("journey=public-playback-no-webview")
     0u8

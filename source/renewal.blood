@@ -46,6 +46,7 @@ priv fn retry_relay(mut app:App,ticket:PendingWatch) needs {Win,Com,std.Unsafe} 
     app.m.diagnostics.phase=.Reconnect
     retry.quality=ticket.quality
     retry.refresh=ticket.refresh
+    retry.public_retry=ticket.public_retry
     retry.renewed=true
     app.sources.wanted=.Some(move retry)
     tell(mut app.m,"新しい配信先に接続しています…",false)

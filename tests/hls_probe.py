@@ -184,6 +184,13 @@ def launch(args, control=False):
                             "journey=quality-rejected-kept-old-playback", "journey=logout-stopped-stream-no-browser"}
                 if protected:
                     required.update({"journey=expired-key-grant", "journey=identity-session"})
+                # Each playback grant is preceded by exactly one watch, including
+                # quality changes and retries. Ordinary comments must reuse it.
+                for audience in ("guest", "signed"):
+                    watches = status.count(f"journey={audience}-watch")
+                    grants = status.count("journey=public-grant" if audience == "guest" else "journey=signed-grant")
+                    if not grants or grants != watches:
+                        raise RuntimeError(f"Unexpected {audience} watch count {watches} for {grants} grants")
             if completed.returncode or not required.issubset(status) or "engine=unavailable-preserved-reader-voice-surface" in status:
                 raise RuntimeError(f"Streaming probe incomplete, status {completed.returncode}")
             return

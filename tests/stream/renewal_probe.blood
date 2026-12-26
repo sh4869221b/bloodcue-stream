@@ -3,7 +3,8 @@ namespace player
 /// Trigger one rejected playlist HEAD through the real listener. The authority
 /// never leaves this process. Only this job's loopback port is allowed.
 priv fn refuse_playlist(job:Job,dir:str) -> bool needs {Win,std.Unsafe} {
-    let .Some(.Ready(local))=relay_state(job) else {return false}
+    let .Some(.Ready(ready))=relay_state(job) else {return false}
+    let local=ready.url
     if !own_source(local) || !basename(dir).starts_with("BloodCueStreamProbe-Hls-") {return false}
     let slash=local[17..local.len()].clone().find("/") ?? return false
     let port=std.text.parse_u64(local[17..17+slash].clone()) ?? return false
