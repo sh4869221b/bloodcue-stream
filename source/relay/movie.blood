@@ -50,14 +50,14 @@ priv fn load_window(t:delivery.Routes,m:delivery.Movie,index:u64) -> Window need
     let first=(index+group.first)*512+1
     let video=media_part(t,group.video)?
     let mapped=if m.audio_id==0 {0u64} else {1u64}
-    if video.len()>m.slot || !delivery.append_fragment(mut data,video,m.video_id,mapped,first) {fail .Invalid}
+    if video.len()>group.size || !delivery.append_fragment(mut data,video,m.video_id,mapped,first) {fail .Invalid}
     for j in group.first..group.end {
         let audio=media_part(t,m.audio[j].index)?
-        if data.len()+audio.len()>m.slot ||
+        if data.len()+audio.len()>group.size ||
             !delivery.append_fragment(mut data,audio,m.audio_id,2,(index+j+1)*512+1) {fail .Invalid}
     }
-    if data.len()+8>m.slot {fail .Invalid}
-    data.push_bytes(delivery.free_box(m.slot-data.len()) ?? fail .Invalid)
+    if data.len()+8>group.size {fail .Invalid}
+    data.push_bytes(delivery.free_box(group.size-data.len()) ?? fail .Invalid)
     Window {index,data:move data}
 }
 
@@ -68,7 +68,7 @@ priv fn window_index(t:delivery.Routes,mut relay:MovieRelay,index:u64) -> u64 ne
     while i<relay.cache.len() && relay.cache[i].index!=index {i+=1}
     if i==relay.cache.len() {
         let fresh=load_window(t,relay.layout,index)?
-        let bound=std.num.max(1u64,std.num.min(4u64,67108864u64/relay.layout.slot))
+        let bound=std.num.max(1u64,std.num.min(4u64,67108864u64/relay.layout.max_slot))
         if i<bound {relay.cache.push(move fresh)}
         else {i-=1;relay.cache[i]=move fresh}
     }
@@ -119,11 +119,12 @@ priv fn pump_movie(t:delivery.Routes,mut relay:MovieRelay,client:Transfer,cancel
         let data=delivery.free_box(delivery.TRAILER) ?? fail .Invalid
         if pos-tail<8 {return piece(peer,data,pos-tail,n,cancel)}
     } else {
-        let index=(pos-head)/relay.layout.slot
-        let offset=(pos-head)%relay.layout.slot
+        let index=delivery.group_index(relay.layout.groups,pos-head) ?? fail .Invalid
+        let group=relay.layout.groups[index]
+        let offset=pos-head-group.offset
         let at=window_index(t,mut relay,index)?
         if offset<relay.cache[at].data.len() {return piece(peer,relay.cache[at].data,offset,n,cancel)}
-        count=std.num.min(n,relay.layout.slot-offset)
+        count=std.num.min(n,group.size-offset)
     }
     let zero=Vec.filled<u8>(count,0)
     if transmit(peer,zero,cancel) {count} else {0u64}

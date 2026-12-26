@@ -104,14 +104,14 @@ priv fn parse_init(data:[u8],split:bool,sound:bool) -> Option<Header> {
 }
 
 @derive(Copy)
-pub struct Group { video:u64,first:u64,end:u64 }
+pub struct Group { video:u64,first:u64,end:u64,offset:u64=0,size:u64=0 }
 pub struct Movie {
     prefix:Vec<u8>=[]
     groups:Vec<Group>=[]
     audio:Vec<Part>=[]
     video_id:u64=0
     audio_id:u64=0
-    slot:u64=0
+    max_slot:u64=0
     size:u64=0
 }
 
@@ -157,29 +157,27 @@ pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Opti
     atom(mut payload,"mvex",extensions)
     result.prefix=box_copy(init,"ftyp")?
     atom(mut result.prefix,"moov",payload)
-    let longest=0u64
-    for p in v.parts {
-        if p.duration>120000000 || p.start>v.duration || p.duration==0 {return .None}
-        longest=std.num.max(longest,p.duration)
-    }
     let plan=seek_plan(v.parts,a.parts)?
+    result.max_slot=lay_out(mut plan,v.parts,a.parts,bandwidth)?
     result.groups=move plan.groups
-    let rate=if bandwidth==0 {16000000u64} else {bandwidth}
-    let reserve=std.num.min(134217728u64,rate*longest/4000000+262144)
-    result.slot=((reserve+65535)/65536)*65536
     let index:Vec<u8>=[]
     for value in [0u64,if split {1u64} else {result.video_id},1000000,0,0,plan.spans.len()] {
         word(mut index,value)
     }
+    let first=0u64
+    let bytes=0u64
     for span in plan.spans {
-        let size=result.slot*span.slots
+        let group=result.groups[first+span.slots-1]
+        let size=group.offset+group.size-bytes
+        first+=span.slots
+        bytes+=size
         if size>0x7fffffff {return .None}
         word(mut index,size)
         word(mut index,span.duration)
         word(mut index,0x90000000)
     }
     atom(mut result.prefix,"sidx",index)
-    result.size=result.prefix.len()+result.slot*result.groups.len()+TRAILER
+    result.size=result.prefix.len()+bytes+TRAILER
     .Some(move result)
 }
 

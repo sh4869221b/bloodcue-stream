@@ -81,3 +81,63 @@ test "staggered cuts never seek beyond the audio covering the destination" {
         assert previous==audio.len() && start==video.len()
     }
 }
+
+/// BANDWIDTH is an aggregate rate. The longer of the video cut and
+/// the sum of audio intervals bounds both tracks at their combined rate.
+/// Reserve independently so one long AAC fragment does not inflate every
+/// other slot in the same (31-bit) sidx reference.
+priv fn lay_out(mut plan:SeekPlan,video:[Part],audio:[Part],bandwidth:u64) -> Option<u64> {
+    if plan.groups.len()!=video.len() || bandwidth>1000000000 {return .None}
+    let rate=if bandwidth==0 {16000000u64} else {bandwidth}
+    let offset=0u64
+    let largest=0u64
+    for i in 0..plan.groups.len() {
+        let group=plan.groups[i]
+        let sound=0u64
+        for j in group.first..group.end {
+            if audio[j].duration==0 || audio[j].duration>120000000 {return .None}
+            sound+=audio[j].duration
+        }
+        if video[i].duration==0 || video[i].duration>120000000 {return .None}
+        let duration=std.num.max(video[i].duration,sound)
+        let reserve=std.num.min(134217728u64,rate*duration/4000000+262144)
+        let size=((reserve+65535)/65536)*65536
+        plan.groups[i].offset=offset
+        plan.groups[i].size=size
+        largest=std.num.max(largest,size)
+        offset+=size
+    }
+    .Some(largest)
+}
+
+/// Resolve a ranged read inside the media body. Header and tail bytes
+/// are handled separately and are never mapped onto an upstream segment.
+pub fn group_index(groups:[Group],byte:u64) -> Option<u64> {
+    let lo=0u64
+    let hi=groups.len()
+    while lo<hi {
+        let i=lo+(hi-lo)/2
+        if byte<groups[i].offset {hi=i}
+        else if byte-groups[i].offset>=groups[i].size {lo=i+1}
+        else {return .Some(i)}
+    }
+    .None
+}
+
+test "a long audio part has space at low aggregate bandwidth without inflating adjacent slots" {
+    let video:Vec<Part>=[]
+    for i in 0..30u64 {video.push(Part {index:i+1,start:i*2000000,duration:2000000})}
+    let audio=[Part {index:51,start:0,duration:30000000},Part {index:52,start:30000000,duration:30000000}]
+    let plan=seek_plan(video,audio).get()?
+    let max_size=lay_out(mut plan,video,audio,192000).get()?
+    assert plan.spans.len()==2 && plan.spans[0].slots==15
+    assert max_size>=480000+16000+8 && plan.groups[0].size==max_size
+    assert plan.groups[15].size==max_size && plan.groups[1].size<max_size
+    let cursor=0u64
+    for i in 0..plan.groups.len() {
+        assert group_index(plan.groups,cursor)==.Some(i)
+        cursor+=plan.groups[i].size
+        assert group_index(plan.groups,cursor-1)==.Some(i)
+    }
+    assert group_index(plan.groups,cursor) is .None
+}
