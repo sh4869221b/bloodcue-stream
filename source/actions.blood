@@ -1,0 +1,159 @@
+namespace player
+
+priv fn apply_search_order(mut app:App,id:u64) needs {Win} {
+    if id==CATALOG_TAG {app.m.collection.prefs.tag=!app.m.collection.prefs.tag}
+    else if id==DIRECTION {
+        if !browse.ordered(app.m.collection.prefs.order) {return}
+        app.m.collection.prefs.ascending=!app.m.collection.prefs.ascending
+    } else {
+        let order=browse.ORDERS[id-CATALOG_ORDER]
+        app.m.collection.prefs.order=order
+        if !browse.ordered(order) {app.m.collection.prefs.ascending=false}
+    }
+    mark_dirty(mut app)
+    if browse.current(app.m.collection.trail) is .Some(v) && browse.search(v.route.section) {
+        let p=app.m.collection.prefs
+        visit(mut app,browse.Route {section:if p.tag {.Tag} else {.Search},key:v.route.key.clone(),order:p.order,ascending:p.ascending})
+    }
+}
+priv fn turn_page(mut app:App, id:u64) needs {Win} {
+    let .Some(v)=browse.current(app.m.collection.trail) else {return}
+    let turn:browse.PageTurn=match id {
+        CATALOG_NEXT=>.Next
+        CATALOG_PREV=>.Previous
+        CATALOG_FIRST=>.First
+        _=>return
+    }
+    let .Some(target)=browse.paged(v.route,turn,app.m.collection.page.more) else {return}
+    visit(mut app,target)
+}
+priv fn filtering_mode(mut m:Model,on:bool) {
+    if on==m.collection.narrowing {return}
+    if on {
+        m.collection.saved_search=m.lib.filter.clone()
+        m.lib.filter=""
+    } else {m.lib.filter=std.mem.replace(mut m.collection.saved_search,"")}
+    m.collection.narrowing=on
+}
+priv fn narrow_collection(mut app:App) needs {Win} {
+    let .Some(v)=browse.current(app.m.collection.trail) else {return}
+    if !browse.filterable(v.route.section) || app.m.lib.loading {return}
+    if app.m.collection.narrowing && v.query!="" {
+        if browse.narrowed(v.route,"") is .Some(d) {queue_visit(mut app,d)}
+        return
+    }
+    filtering_mode(mut app.m,!app.m.collection.narrowing)
+    if app.s.edit!=0 {let _=Win.title(app.s.edit,wide(app.m.lib.filter))}
+    focus_player(mut app,SEARCH)
+}
+priv fn source_command(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if id==OPEN {
+        if app.m.full {full_mode(app.s.hwnd,mut app.m,mut app.s,false,false)}
+        toggle_panel(mut app,true)
+        focus_player(mut app,SEARCH)
+    } else if id==NARROW_TITLES {narrow_collection(mut app)}
+    else if id==CLEAR_SEARCH {
+        app.m.lib.filter=""
+        if app.s.edit!=0 {let _=Win.title(app.s.edit,wide(""))}
+        focus_player(mut app,SEARCH)
+    } else if id==CATALOG_SUBMIT {submit_search(mut app)}
+    else if id==CATALOG_STOP {
+        app.m.collection.pending=.None
+        app.m.collection.cancel=true
+    } else if id==CATALOG_MENU {
+        app.m.popup=browse_menu(app.m,area_for(app.s,id))
+    } else if id==LIST_TOOL_URL {
+        if !app.m.collection.demo && toolbar_visit(app.m) is .Some(v) && v.query=="" &&
+            browse.list_url(v.route) is .Some(url) {
+            let ok=copy_visible_info(app.s.hwnd,url)
+            let label=if v.route.section==.Mine {"コピーしました。非公開のリストは外部ツールでは取得できません"}
+                else {"go-nico-list 用のURLをコピーしました"}
+            tell(mut app.m,if ok {label} else {"コピーできません"},!ok)
+            app.s.dirty=true
+        }
+    } else if id==SAVE_ROUTE {
+        if toolbar_pin(app.m) is .Some(pin) {save_favorite(mut app,pin)}
+    } else if id==COPY_ROUTE {
+        if toolbar_visit(app.m) is .Some(v) && v.query=="" && !app.m.collection.demo {
+            copy_route(mut app,v.route)
+        }
+    } else if id==PARENT {jump_to(mut app,.Back)}
+    else if id==CATALOG_FORWARD {jump_to(mut app,.Forward)}
+    else if id==REFRESH {jump_to(mut app,.Refresh)}
+    else if id==CATALOG_MINE {visit(mut app,browse.Route {section:.MyLists})}
+    else if id==CATALOG_FIRST || id==CATALOG_PREV || id==CATALOG_NEXT {turn_page(mut app,id)}
+    else if id==CATALOG_TAG || id==DIRECTION || (id>=CATALOG_ORDER && id<CATALOG_ORDER+browse.ORDERS.len()) {
+        apply_search_order(mut app,id)
+    } else {return false}
+    true
+}
+
+priv fn activate_card(mut app:App,c:browse.Card,id:u64) needs {Win} {
+    if !browse.valid(c.route) || !c.playable || c.masked {
+        tell(mut app.m,browse.problem(.Refused),true)
+        return
+    }
+    if id==SAVE_ROW && !app.m.collection.demo {
+        save_favorite(mut app,make_pin(.Service(c.route.clone()),c.title))
+    } else if id==SAVED_COPY && !app.m.collection.demo {copy_route(mut app,c.route)}
+    else if id==PLAY_ROW || id==ACCEPT {
+        if c.route.section!=.Watch {visit(mut app,c.route);return}
+        if !browse.timed_watch(c.route) {
+            let current=if app.m.collection.demo {app.m.demo && c.route.key==browse.DEMO_ID}
+                else {app.m.watch_id==c.route.key && app.sources.live.thread!=0 &&
+                    holds_login(app.account,app.sources.live_login) && !app.m.config.offline &&
+                    !app.sources.notified && !delivery_rejected(app.sources.live.notice) && !ready_job(app.sources.live)}
+            if current && refocus_playing(mut app) {return}
+        }
+        if app.m.collection.demo {
+            request_media(mut app,join_path(app_dir(),"sync.mp4"),.Demo)
+            app.m.pending_demo=true
+            app.restart_at=c.route.start*bloodcue.SECOND
+        } else {play_watch(mut app,c)}
+    } else if id==CATALOG_DETAIL {visit(mut app,c.route)}
+    else if linked_route(c,app.m.collection.page,id) is .Some(r) {open_overview_link(mut app,r)}
+}
+priv fn play_entry(mut app:App,pos:u64) needs {Win} {
+    if pos>=app.m.lib.visible.len() {return}
+    let i=app.m.lib.visible[pos]
+    if i>=app.m.collection.page.items.len() {return}
+    let card=app.m.collection.page.items[i].clone()
+    activate_card(mut app,card,PLAY_ROW)
+}
+priv fn collection_action(mut app:App,pos:u64,command:u64) needs {Win,Callbacks,Com,std.Unsafe} {
+    if pos>=app.m.lib.visible.len() {return}
+    let i=app.m.lib.visible[pos]
+    if i>=app.m.collection.page.items.len() {return}
+    let card=app.m.collection.page.items[i].clone()
+    select_at(mut app,pos,.Only)
+    activate_card(mut app,card,command)
+}
+
+priv fn copy_route(mut app:App,r:browse.Route) needs {Win} {
+    let ok=copy_visible_info(app.s.hwnd,browse.link(r))
+    tell(mut app.m,if ok {"URLをコピーしました"} else {"コピーできません"},!ok)
+    app.s.dirty=true
+}
+
+priv fn source_overview(m:Model,id:str) -> Option<browse.Page> {
+    if !matches_video(m.collection.page,id) {return .None}
+    .Some(m.collection.page.clone())
+}
+priv fn open_overview_link(mut app:App,r:browse.Route) needs {Win} {
+    if app.m.demo && !app.m.collection.demo {
+        tell(mut app.m,"同期デモからサービスへの移動は行いません",false)
+        app.s.dirty=true
+        return
+    }
+    if r.section==.Watch {
+        if app.m.collection.demo && r.key!=browse.DEMO_ID {return}
+        activate_card(mut app,browse.Card {route:r.clone(),title:r.key.clone()},PLAY_ROW)
+        return
+    }
+    let route=r.clone()
+    if route.section==.Tag {
+        route.order=app.m.collection.prefs.order
+        route.ascending=app.m.collection.prefs.ascending
+    }
+    visit(mut app,route)
+}

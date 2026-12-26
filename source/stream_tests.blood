@@ -1,0 +1,46 @@
+namespace player
+
+test "Stream arguments and preferences separate the bundled demo from remote search" {
+    assert parse_args(["--demo"])?.demo
+    let q=parse_args(["--profile-dir",r"C:\trial","sm9"])?
+    assert q.media=="sm9" && q.explicit && !q.demo
+    assert (try parse_args(["--demo","https://www.nicovideo.jp/watch/sm9"])) is .Err(.Arguments)
+    assert (try parse_args(["--profile-dir",r"C:\trial","https://other.invalid/watch/sm9"])) is .Err(.Arguments)
+    assert picker_mode(OPEN) is .None && picker_mode(FOLDER) is .None && picker_mode(OPEN_COMMENTS) is .Some(.Comments)
+    let p=StreamPrefs {tag:true,order:.Views,ascending:true,quality:.Highest}
+    let store=Document {raw:std.json.encode(p),writable:true}
+    let saved=load_stream(mut store)
+    assert store.writable && saved.tag && saved.ascending && saved.order==.Views && saved.quality==.Highest
+    store.raw=r#"{"version":99}"#
+    let _=load_stream(mut store)
+    assert !store.writable
+}
+
+test "real rows, columns, navigation and signed failures share the catalog contract" {
+    let m=Model {}
+    let search=browse.Route {section:.Search,key:"テスト",order:.Views}
+    let response=browse.decode(search,.Public,browse.sample(search))?
+    assert install_catalog(mut m,browse.destination(search),move response)
+    assert m.lib.count==1 && selected_pos(m.lib)==0 && m.lib.filter=="テスト"
+    let row=at(m.lib,0)
+    assert row.video==browse.DEMO_ID && row.subtitle=="再生数 123   ·   2026-01-01"
+    let item=m.collection.page.items[0]
+    assert item.comments=="12" && card_entry(item,false).subtitle.contains("コメント 12")
+    assert row.title is .Columns(f) && f.author=="BloodCue Demo" && f.date=="2026-01-01"
+    let popup=file_popup(m,0,100.0,50.0)
+    assert popup.items[0].id==PLAY_ROW && popup.items[1].id==CATALOG_DETAIL
+    for choice in popup.items {assert choice.id!=PERMANENT && choice.id!=RECYCLE}
+    let watch=browse.Route {section:.Watch,key:browse.DEMO_ID}
+    let info=browse.decode(watch,.GuestWatch,browse.sample(watch))?
+    assert install_catalog(mut m,browse.destination(watch),move info)
+    assert modal(m) && m.collection.page.items[0].owner=="321"
+    assert browse.locate(m.collection.trail,.Back).get()?.visit.route==search
+    assert short_date("2026-01-あ")==""
+}
+test "demo, masked and unavailable cards cannot fetch thumbnails" {
+    let route=browse.Route {section:.Watch,key:"sm9"}
+    assert card_entry(browse.Card {route:route.clone()},true).video==""
+    let mask=card_entry(browse.Card {route:route.clone(),title:"非表示",masked:true},false)
+    assert mask.video=="" && mask.name!="非表示"
+    assert card_entry(browse.Card {route:route.clone(),playable:false},false).video==""
+}

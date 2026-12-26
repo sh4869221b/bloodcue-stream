@@ -1,0 +1,85 @@
+namespace delivery
+
+priv const FIXTURE: str = r#"{"meta":{"status":200},"data":{"video":{"id":"sm9"},"media":{"domand":{"accessRightKey":"example","videos":[{"id":"v3","qualityLevel":9,"isAvailable":true},{"id":"v0","qualityLevel":0,"isAvailable":false},{"id":"v1","qualityLevel":3,"isAvailable":true},{"id":"v3","qualityLevel":1,"isAvailable":true},{"id":"v2","qualityLevel":3,"isAvailable":true}],"audios":[{"id":"a2","qualityLevel":5,"isAvailable":true},{"id":"a1","qualityLevel":4,"isAvailable":true}]}},"client":{"watchTrackId":"example&slot=2"}}}"#
+priv const TEST_ROOT:str="https://delivery.domand.nicovideo.jp/hls/synthetic/master?tag=testing"
+priv const TEST_KEY:str="0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "quality preserves ties, filters unavailable duplicates and encodes the watch context" {
+    let q=access(FIXTURE,"sm9",.Auto)?.get()?
+    assert q.path=="/v1/watch/sm9/access-rights/hls?actionTrackId=example%26slot%3D2"
+    assert q.body==r#"{"outputs":[["v1","a1"],["v1","a2"],["v2","a1"],["v2","a2"],["v3","a1"],["v3","a2"]]}"#
+    assert access(FIXTURE,"sm9",.Economy)?.get()?.body==r#"{"outputs":[["v1","a1"]]}"#
+    assert access(FIXTURE,"sm9",.Highest)?.get()?.body==r#"{"outputs":[["v3","a2"]]}"#
+    assert access(FIXTURE,"sm8",.Auto)? is .None
+    assert access(FIXTURE,"sm9/other",.Auto)? is .None
+    assert access("$FIXTURE$FIXTURE","sm9",.Auto)? is .None
+    assert granted(r#"{"meta":{"status":201},"data":{"contentUrl":"test"}}"#)?==.Some("test")
+    assert granted(r#"{"meta":{"status":403},"data":{"contentUrl":"test"}}"#)? is .None
+}
+
+test "HTTPS authorities are exact and a media cookie can only accompany delivery requests" {
+    let root=initial(TEST_ROOT).get()?
+    assert playlist(root)
+    assert initial("https://asset.domand.nicovideo.jp/path.cmfa") is .None
+    for uri in ["http://delivery.domand.nicovideo.jp/manifest","https://delivery.domand.nicovideo.jp:443/x",
+        "https://delivery.domand.nicovideo.jp.com/x","https://evil@delivery.domand.nicovideo.jp/hls",
+        "https://asset.domand.nicovideo.jp/list.m3u8","https://asset.domand.nicovideo.jp/key",
+        "../%2fetc","../../../other","//local","/a/..","/a%5cb","?key=1#unwanted","data:abc","file:///test","\\x","a\r\nb"] {
+        assert resolve(root,uri) is .None
+    }
+    assert resolve(root,"../a/track.m3u8?sample=%2F").get()?.path=="/hls/a/track.m3u8?sample=%2F"
+    let part=resolve(root,"https://asset.domand.nicovideo.jp/segments/clip.cmfa?a=b").get()?
+    let cookie="domand_bid=example; Domain=.nicovideo.jp; Path=/; Secure; HttpOnly"
+    let bid=set_bid(cookie,root.path).get()?
+    assert bid=="example" && bid_header(root,bid)=="Cookie: domand_bid=example\r\n"
+    assert bid_header(part,bid)=="" && bid_header(root,"bad\r\nheader")==""
+    for v in ["other=example; Domain=.nicovideo.jp; Path=/","domand_bid=x; Path=/; Secure",
+        "domand_bid=example; Domain=.nicovideo.jp; Path=/hl","domand_bid=x; Domain=example.org; Path=/",
+        "$cookie; Max-Age=0","$cookie; domain=evil.com","domand_bid=x y; Domain=.nicovideo.jp; Path=/"] {
+        assert set_bid(v,root.path) is .None
+    }
+}
+
+test "playlists become opaque scoped paths, including renditions and init fragments" {
+    let root=initial(TEST_ROOT).get()?
+    let t=routes(root,54001,TEST_KEY).get()?
+    let text="#EXTM3U\r\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"sound/index.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=600000,AUDIO=\"a\"\nmovie.m3u8?ref=example\n"
+    let data=rewrite(mut t,root,text).get()?
+    assert data.contains("URI=\"${link(t,1)}\"") && data.contains(link(t,2)) && !data.contains("example")
+    assert t.items.len()==3 && playlist(t.items[1]) && t.items[1].path=="/hls/synthetic/sound/index.m3u8"
+    let track=t.items[1].clone()
+    let second="#EXTM3U\n#EXT-X-MAP:URI=\"header.mp4\"\n#EXTINF:2,\nhttps://asset.domand.nicovideo.jp/a.cmfa?ref=sample\n#EXT-X-ENDLIST"
+    for _i in 0..3 {
+        let rewritten=rewrite(mut t,track,second).get()?
+        assert rewritten.contains(link(t,3)) && rewritten.contains(link(t,4))
+        assert !rewritten.contains("domand") && t.items.len()==5
+    }
+    for bad in ["#EXTX","#EXTM3U\nfile:///media","#EXTM3U\n#EXT-X-DEFINE:NAME=\"test\"",
+        "#EXTM3U\n#EXT-X-CONTENT-STEERING:SERVER-URI=\"steer\"",
+        "#EXTM3U\n#EXT-X-MAP:URI=\"https://other.test/init\"","#EXTM3U\n#EXT-X-MAP:uri=\"b\"",
+        "#EXTM3U\n#EXT-X-MEDIA:URI=\"bad\",URI=\"x\"","#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=outside"] {
+        assert rewrite(mut t,root,bad) is .None
+    }
+}
+
+test "HTTP reads require exact route, authority, method and a single bounded range" {
+    let root=initial(TEST_ROOT).get()?
+    let t=routes(root,54001,TEST_KEY).get()?
+    let _=rewrite(mut t,root,"#EXTM3U\npart.m4s").get()?
+    let path=target(t,1)
+    let host="Host: ${t.host}\r\n"
+    let req="GET $path HTTP/1.1\r\n$host"
+    let r=authorize(t,"${req}Range: bytes=5-120\r\n\r\n").get()?
+    assert authorize(t,"${req}Upgrade: h2c\r\nHTTP2-Settings: sample\r\n\r\n") is .Some(_)
+    assert authorize(t,"${req}Upgrade: websocket\r\n\r\n") is .None
+    assert !r.head && r.index==1 && r.range=="bytes=5-120"
+    assert authorize(t,"HEAD ${target(t,0)} HTTP/1.1\r\n${host}Range: bytes=0-\r\n\r\n").get()?.range==""
+    for bad in ["POST $path HTTP/1.1\r\n$host\r\n","GET $path?x HTTP/1.1\r\n$host\r\n",
+        "GET /$TEST_KEY/1.ts HTTP/1.1\r\n$host\r\n","GET $path HTTP/1.1\r\nHost: invalid\r\n\r\n",
+        "GET /$TEST_KEY/2.m4s HTTP/1.1\r\n$host\r\n","$req$host\r\n","${req}Range: bytes=2-1\r\n\r\n",
+        "${req}Content-Length: 1\r\n\r\nx","${req}Transfer-Encoding: chunked\r\n\r\n","${req}Range: bytes=0-,5-7\r\n\r\n"] {
+        assert authorize(t,bad) is .None
+    }
+    assert valid_range("bytes=-5") && valid_range("bytes=5-") && !valid_range("bytes=-0")
+    assert content_range("bytes 2-4/5",3) && !content_range("bytes 2-4/4",3)
+}

@@ -1,0 +1,24 @@
+namespace player
+
+priv fn stream_probe() -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+    let q=launch() ?? return 1u8
+    if !q.explicit || !basename(parent_dir(q.profile)).starts_with("BloodCueStreamProbe-") || !q.demo {return 1u8}
+    if env("BLOODCUE_RELAY")=="1" {return probe_relay(q)}
+    if Win.dpi_context(-4)==0 {let _=Win.dpi()}
+    if Win.co(0,2)<0 {return 2u8}
+    defer {Win.unco()}
+    if Win.mf_start(0x20070,0)<0 {return 3u8}
+    defer {let _=Win.mf_stop()}
+    if env("BLOODCUE_PROFILE_STEP")=="expiry" {return expiry_probe(q)}
+    if env("BLOODCUE_PROFILE_STEP")=="play" {return probe_journey(q)}
+    if env("BLOODCUE_PROFILE_STEP")!="" {return session_probe(q)}
+    if env("BLOODCUE_CATALOG")=="1" {return probe_collection(q)}
+    if env("BLOODCUE_ENGINE")=="decode" {return probe_decoder(q)}
+    if env("BLOODCUE_ENGINE")=="1" {return probe_engine(q)}
+    if env("BLOODCUE_CONTRACT")=="1" {return probe_contract(q)}
+    if !probe_voice(q.media) {return 4u8}
+    probe_contract(q)
+}
+pub fn main() -> u8 {
+    provide {std.Unsafe} {provide {Win,Callbacks,Com} {stream_probe()}}
+}

@@ -1,0 +1,35 @@
+# BloodCue Stream をビルドする
+
+Windows x64 用の開発版です。Linux x86-64 から Blood 0.0.23 と Zig 0.14.1 でクロスビルドします。Docker や Go は不要です。必要なツールと照合値は [対応する Core のビルドガイド](https://github.com/sh4869221b/bloodcue-core/blob/083fa510211e4a11a58bb8d6ce61c7103bbcbcf9/docs/BUILD.md) にあります。
+
+~~~bash
+set -euo pipefail
+git clone --recurse-submodules https://github.com/sh4869221b/bloodcue-stream.git
+cd bloodcue-stream
+git rev-parse HEAD
+git ls-tree HEAD bloodcue-core
+python3 bloodcue-core/tools/pin.py
+export RUNNER_TEMP="$(mktemp -d)"
+export GITHUB_ENV="$RUNNER_TEMP/tool-paths"
+bloodcue-core/tools/ci-toolchain.sh
+while IFS= read -r entry; do export "$entry"; done < "$GITHUB_ENV"
+bloodcue-core/tools/ci-player.sh
+(cd dist && sha256sum --check SHA256SUMS.txt)
+sha256sum dist/BloodCueStreamProbe.exe
+~~~
+
+`dist/BloodCue-Stream-win-x64.zip` が通常の入口を持つ未署名の開発版です。`dist/BloodCueStreamProbe.exe` は検査専用です。既存クローンでサブモジュールがない場合は `git submodule update --init` を実行します。Core の固定コミットは `083fa510211e4a11a58bb8d6ce61c7103bbcbcf9` です。`--remote` を使うと別のコミットになり、照合が失敗する場合があります。
+
+## Windows 検査
+
+同じコミットと Core を取得した専用の Windows x64 検証用ディレクトリに Linux で作った `dist` を移します。PowerShell 7 の `$zipHash` と `$probeHash` には Linux で確認した SHA-256 を小文字で渡します。
+
+~~~powershell
+$ErrorActionPreference = 'Stop'
+./bloodcue-core/tests/windows-smoke.ps1 -Sha256 $zipHash -Stream
+./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $probeHash
+~~~
+
+Stream は FFmpeg で合成試料を再梱包した `dist/mock-hls` を使います。マニフェストは検査プログラムが読みます。外部の動画プレイヤーでは開きません。実アカウントを使う必要はありません。音声出力のある実機では 2 行目のプローブに `-RequireVoice` を指定できます。
+
+Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/083fa510211e4a11a58bb8d6ce61c7103bbcbcf9/docs/NUCBOX.md) を使います。既存タグへの差し替え、GitHub Release や Scoop の更新は CI の処理に含めていません。

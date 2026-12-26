@@ -1,0 +1,80 @@
+namespace player
+
+priv fn check_quality(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !test_click(mut app,PAUSE) || !test_click(mut app,MUTE) || !test_click(mut app,FORWARD) ||
+        !set_rate(mut app,200) || !app.p.a.muted || app.p.t.state!=.Paused || app.p.t.media<50000000 {return false}
+    let reopened=app.m.generation
+    let position=app.p.t.media
+    if !post_click(app.s,THUMB_ID,true) || !settled(mut app) || app.s.focus!=0 ||
+        app.m.generation!=reopened || app.p.t.state!=.Paused || app.p.t.media!=position {return false}
+    log("journey=stream-reselect-kept-position")
+    if !child_shortcut(mut app,76,COMMENT_LIST) {return false}
+    let list=child_hwnd(app,COMMENT_LIST)
+    if !test_key(mut app,list,36) {return false}
+    let media=app.p.t.media
+    let comments=app.flow.revision
+    let initial=app.p.v.reader
+    let live=app.sources.live.thread
+    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,CHOOSE_QUALITY+1) {return false}
+    if !settled(mut app) || !advance_test(mut app,200) {return false}
+    if app.m.collection.prefs.quality!=.Economy || app.p.v.reader==initial || app.sources.live.thread==live ||
+        app.p.t.media!=media || app.p.t.speed!=200 || !app.p.a.muted || app.p.t.state!=.Paused ||
+        app.p.a.running || !app.p.audio_ok || app.p.t.source!=.Voice || app.m.rows.len()!=2 ||
+        app.flow.revision!=comments || app.m.heat.counts.len()==0 || child_hwnd(app,COMMENT_LIST)!=list {return false}
+    let i=child_index(app,COMMENT_LIST)
+    if i>=app.windows.len() || app.windows[i].reading.follow || app.windows[i].selected!=0 {return false}
+    log("journey=quality-position-voice-comments")
+    save_state(mut app)
+    let disk=app.sources.store.raw.clone()
+    if disk=="" || !disk.contains("Economy") {return false}
+    let before=app.p.v.reader
+    let voice=app.p.a.voice
+    let active=app.sources.live.thread
+    if !child_click(mut app,SETTINGS,CHOOSE_QUALITY+2) || !settled(mut app) || !advance_test(mut app,150) {return false}
+    save_state(mut app)
+    if !app.m.problem || app.m.collection.prefs.quality!=.Economy || app.p.v.reader!=before || voice!=app.p.a.voice ||
+        app.sources.live.thread!=active || disk!=app.sources.store.raw || app.p.t.media!=media || !signed_in(app.account) ||
+        app.p.t.speed!=200 || !app.p.a.muted || app.p.t.state!=.Paused || app.flow.revision!=comments {return false}
+    if !check_delivery_refresh(mut app) {return false}
+    if !close_child(mut app,SETTINGS) || !close_child(mut app,COMMENT_LIST) || !test_click(mut app,PAUSE) ||
+        !advance_test(mut app,500) || !app.p.a.running || app.p.t.media<=media || !no_browser(app) {return false}
+    log("journey=quality-rejected-kept-old-playback")
+    true
+}
+priv fn probe_journey(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+    let app=App {}
+    let clean=Launch {profile:q.profile.clone(),explicit:true}
+    if (try setup(mut app,clean)) is .Err(_) {return 101u8}
+    defer {cleanup(mut app)}
+    if !session_step(mut app,"seed") || !advance_test(mut app,100) || !no_browser(app) {return 102u8}
+    if !query_box(mut app,"合成テスト",false) || !browse_ready(mut app,.Search,1) ||
+        app.m.collection.page.service!=.Signed {return 103u8}
+    let start=Win.ticks()
+    while app.sources.labels.thread!=0 {
+        if Win.ticks()-start>6000 || !advance_test(mut app,30) {return 109u8}
+    }
+    if !app.m.collection.page.items[0].tags.contains("地元の合図") || !at(app.m.lib,0).selected {return 110u8}
+    log("journey=anonymous-labels")
+    log("journey=signed-search")
+    if !click_option(mut app,COLUMNS,THUMB) || !app.m.lib.prefs.thumbs || !wait_picture(mut app,"sm9") {return 111u8}
+    let cached=read_bytes(join_path(app.m.profile,r"thumbnails\sm9.img"),THUMB_LIMIT,.Profile) ?? return 112u8
+    if cached.len()!=SAMPLE_PNG.len() || !in_window(app.s,THUMB_ID) || !no_browser(app) {return 113u8}
+    log("journey=native-signed-row-public-thumbnail")
+    if !post_click(app.s,THUMB_ID,true) || !wait_playing(mut app) {return 104u8}
+    if app.m.watch_id!="sm9" || app.m.demo || app.sources.live.thread==0 || app.p.t.state!=.Playing ||
+        app.p.t.source!=.Voice || !app.p.audio_ok || !app.p.a.running || app.p.t.media==0 || app.p.v.uploaded<2 {return 105u8}
+    if app.m.rows.len()!=2 || app.m.heat.counts.len()==0 || app.p.overlay.track.cues.len()!=2 || !no_browser(app) {return 106u8}
+    log("journey=double-click-native-stream-audio-comments")
+    if !check_quality(mut app) {return 107u8}
+    app.request=.Account(.Logout)
+    if !wait_session(mut app) || app.sources.live.thread!=0 || app.m.watch_id!="" ||
+        app.m.lib.visible.len()!=0 || signed_in(app.account) || !no_browser(app) {return 108u8}
+    log("journey=logout-stopped-stream-no-browser")
+    queue_watch(mut app,"sm9","公開合成データ",0)
+    if !wait_playing(mut app) || app.m.watch_id!="sm9" ||
+        app.p.t.state!=.Playing || !app.p.audio_ok || app.p.t.source!=.Voice || app.p.t.media==0 ||
+        app.m.rows.len()!=2 || app.sources.live_login is .Some(_) || signed_in(app.account) ||
+        !no_browser(app) {return 124u8}
+    log("journey=public-playback-no-webview")
+    0u8
+}

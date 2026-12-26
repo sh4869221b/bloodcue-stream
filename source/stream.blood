@@ -1,0 +1,274 @@
+namespace player
+
+priv const EMPTY_PROMPT:str="ニコニコ動画を探す"
+priv const EMPTY_HELP:str="キーワード、動画ID、公式URLで検索できます"
+priv const CATALOG_MENU:u64=4000
+priv const CATALOG_TAG:u64=4001
+priv const CATALOG_FIRST:u64=4002
+priv const CATALOG_PREV:u64=4003
+priv const CATALOG_NEXT:u64=4004
+priv const CATALOG_FORWARD:u64=4005
+priv const CATALOG_MINE:u64=4006
+priv const CATALOG_DETAIL:u64=4007
+priv const CATALOG_SUBMIT:u64=4011
+priv const CATALOG_STOP:u64=4012
+priv const LIST_TOOL_URL:u64=4013
+priv const NARROW_TITLES:u64=4014
+priv const CATALOG_ORDER:u64=4100
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct StreamPrefs {
+    version:u64=1
+    order:browse.Order=.Hot
+    ascending:bool=false
+    tag:bool=false
+    quality:delivery.Quality=.Auto
+    last_id:str=""
+    last_time:u64=0
+}
+
+priv struct SourceJobs {
+    wanted:Option<PendingWatch>=.None
+    stage:Staging=Staging {}
+    live:Job=Job {}
+    live_login:Option<u64>=.None
+    renew_after:u64=0
+    notified:bool=false
+    catalog:Job=Job {}
+    catalog_login:Option<u64>=.None
+    labels:Job=Job {}
+    label_revision:u64=0
+    stale:Vec<Job>=[]
+    store:Document=Document {}
+}
+
+priv struct Collection {
+    prefs:StreamPrefs=StreamPrefs {}
+    trail:browse.Trail=browse.Trail {}
+    page:browse.Page=browse.Page {}
+    pending:Option<browse.Destination>=.None
+    running:Option<browse.Destination>=.None
+    detail:Option<browse.Card>=.None
+    scroll:u64=0
+    demo:bool=false
+    narrowing:bool=false
+    saved_search:str=""
+    cancel:bool=false
+}
+
+priv fn valid_argument(raw:str, explicit:bool, demo:bool) -> bool {
+    // The offline launch path always uses the bundled clip. A user cannot
+    // pass a local path or network resource as a demo argument.
+    !demo && !raw.starts_with("--") && browse.input(raw,browse.SearchOptions {}) is .Some(_)
+}
+
+priv fn load_stream(mut doc:Document) -> StreamPrefs {
+    if doc.raw=="" {return StreamPrefs {}}
+    let p=std.json.decode<StreamPrefs>(doc.raw) ?? StreamPrefs {version:0}
+    if p.version!=1 || (p.ascending && !browse.ordered(p.order)) ||
+        (p.last_id!="" && (!browse.watch_id(p.last_id) || p.last_id==browse.DEMO_ID)) || p.last_time>LIMIT {
+        doc.writable=false
+        return StreamPrefs {}
+    }
+    p
+}
+
+priv fn modal(m:Model) -> bool {m.collection.detail is .Some(_)}
+priv fn new_source(mut m:Model) {m.collection.detail=.None}
+priv fn changed_search(mut app:App) needs {Win} {app.s.dirty=true}
+
+priv fn queue_visit(mut app:App, d:browse.Destination) needs {Win} {
+    if !browse.valid(d.visit.route) {tell(mut app.m,browse.problem(.Invalid),true);return}
+    app.m.collection.pending=.Some(d.clone())
+    app.m.collection.cancel=false
+    app.m.lib.loading=true
+    app.m.lib.error=""
+    app.m.lib.generation+=1
+    app.m.collection.detail=.None
+    app.m.popup=Popup {}
+    app.s.hot=0
+    if app.m.full {full_mode(app.s.hwnd,mut app.m,mut app.s,false,false)}
+    toggle_panel(mut app,true)
+}
+
+priv fn visit(mut app:App,r:browse.Route) needs {Win} {
+    queue_visit(mut app,browse.destination(r))
+}
+priv fn jump_to(mut app:App, direction:browse.Direction) needs {Win} {
+    if browse.locate(app.m.collection.trail,direction) is .Some(d) {
+        queue_visit(mut app,d)
+    } else if direction==.Refresh {submit_search(mut app)}
+}
+
+priv fn open_input(mut app:App, text:str, origin:InputOrigin) needs {Win} {
+    if origin!=.Search {return}
+    let prefs=app.m.collection.prefs
+    let options=browse.SearchOptions {tag:prefs.tag,order:prefs.order,ascending:prefs.ascending}
+    let .Some(r)=browse.input(text,options) else {
+        tell(mut app.m,"検索語、動画ID、またはニコニコの公式URLを入力してください",true)
+        focus_player(mut app,SEARCH)
+        return
+    }
+    visit(mut app,r)
+}
+priv fn submit_search(mut app:App) needs {Win} {
+    let text=app.m.lib.filter.clone()
+    if app.m.collection.narrowing {
+        if browse.current(app.m.collection.trail) is .Some(v) && browse.narrowed(v.route,text) is .Some(d) {
+            queue_visit(mut app,d)
+        } else {tell(mut app.m,"絞り込み語を確認してください",true)}
+        return
+    }
+    open_input(mut app,text,.Search)
+}
+
+priv fn start_source(mut app:App, q:Launch) needs {Win} {
+    app.sources.store=open_doc(join_path(q.profile,"stream.json"),8192)
+    app.m.collection.prefs=load_stream(mut app.sources.store)
+    if !app.sources.store.writable {tell(mut app.m,"配信の設定を確認できないため、上書きしません",true)}
+    if q.demo {
+        app.m.collection.demo=true
+        visit(mut app,browse.Route {section:.Search,key:"同期テスト"})
+        request_media(mut app,q.media,.Demo)
+        app.m.pending_demo=true
+    } else if q.media!="" {
+        app.m.lib.filter=q.media.clone()
+        submit_search(mut app)
+    } else if app.m.config.resume && !app.m.config.offline && app.m.collection.prefs.last_id!="" {
+        let last=app.m.collection.prefs.last_id.clone()
+        let when=app.m.collection.prefs.last_time
+        queue_watch(mut app,last,last,when)
+    }
+}
+
+priv fn save_source(mut app:App) needs {Win} {
+    if !app.m.config.resume {
+        app.m.collection.prefs.last_id=""
+        app.m.collection.prefs.last_time=0
+    } else if !app.m.demo && app.m.watch_id!="" && !app.start_pending && browse.watch_id(app.m.watch_id) {
+        app.m.collection.prefs.last_id=app.m.watch_id.clone()
+        app.m.collection.prefs.last_time=if app.p.t.state==.Ended {0u64} else {std.num.min(LIMIT,app.p.t.media)}
+    }
+    if app.sources.store.writable && !app.m.collection.demo &&
+        !save_doc(mut app.sources.store,std.json.encode(app.m.collection.prefs)) {
+        tell(mut app.m,"配信の設定は変更されているため保存できません",true)
+    }
+}
+priv fn show_collection(mut app:App) needs {Win} {
+    if !app.m.lib.loaded && !app.m.lib.loading {app.m.lib.error=""}
+}
+priv fn shutdown_source(mut app:App) needs {Win,Com,std.Unsafe} {
+    drop_stage(mut app)
+    retire(mut app.sources.stale,mut app.sources.live)
+    retire(mut app.sources.stale,mut app.sources.labels)
+    retire(mut app.sources.stale,mut app.sources.catalog)
+    reap(mut app.sources.stale,.All)
+}
+
+priv fn install_catalog(mut m:Model, d:browse.Destination, move page:browse.Page) -> bool {
+    browse.remember(mut m.collection.trail,m.lib.cursor,m.lib.top)
+    if !browse.arrive(mut m.collection.trail,d) {return false}
+    let r=d.visit.route
+    let rows:Vec<Entry>=[]
+    let visible:Vec<u64>=[]
+    for c in page.items {
+        visible.push(rows.len())
+        rows.push(result_entry(c,m.collection.demo,r))
+    }
+    m.lib.rows=move rows
+    m.lib.visible=move visible
+    m.lib.revision+=1
+    m.lib.loaded=true
+    m.lib.error=""
+    m.lib.count=0
+    m.lib.cursor=0
+    m.lib.anchor=0
+    if m.lib.visible.len()>0 {select_row(mut m.lib,std.num.min(d.visit.cursor,m.lib.visible.len()-1),.Only)}
+    m.lib.top=std.num.min(d.visit.top,last_top(m.lib.visible.len(),m.lib.page))
+    filtering_mode(mut m,d.visit.query!="")
+    if m.collection.narrowing {m.lib.filter=d.visit.query.clone()}
+    if browse.search(r.section) {
+        m.collection.prefs.order=r.order
+        m.collection.prefs.ascending=r.ascending
+        m.collection.prefs.tag=r.section==.Tag
+        m.lib.filter=r.key.clone()
+    }
+    if r.section==.Watch && page.items.len()==1 {
+        m.collection.detail=.Some(page.items[0].clone())
+        m.collection.scroll=0
+    }
+    m.collection.page=move page
+    true
+}
+
+priv fn finish_page(mut app:App, d:browse.Destination, move reply:CatalogReply) needs {Win,Callbacks,std.Unsafe} {
+    app.m.lib.loading=false
+    app.m.collection.running=.None
+    app.s.dirty=true
+    let problem=match move reply {
+        .Failed(reason) => reason
+        .Found(page) => {
+            if install_catalog(mut app.m,d,move page) {
+                complete_pin(mut app,d.visit)
+                begin_labels(mut app,d.visit)
+                if app.p.stats.trace {log("catalog=ready rows=${app.m.lib.visible.len()}")}
+                if modal(app.m) {focus_player(mut app,ACCEPT)}
+                else if app.s.focus==SEARCH {app.m.lib.filter=edit_value(app.s)}
+                mark_dirty(mut app)
+                return
+            }
+            browse.Failure.Invalid
+        }
+    }
+    app.m.lib.error=browse.problem(problem)
+    tell(mut app.m,browse.problem(problem),true)
+}
+
+priv fn cancel_catalog(mut app:App) needs {Win} {
+    retire(mut app.sources.stale,mut app.sources.labels)
+    retire(mut app.sources.stale,mut app.sources.catalog)
+    app.m.collection.running=.None
+    app.sources.catalog_login=.None
+    app.m.collection.cancel=false
+    app.m.lib.loading=false
+    app.s.dirty=true
+}
+priv fn service_source(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
+    reap(mut app.sources.stale,.Ready)
+    let demo=app.m.collection.demo
+    let logout=app.request is .Account(.Logout) || clearing_account(app.account)
+    let offline=app.m.config.offline && !demo
+    service_watch(mut app,logout || offline)
+    if !demo && logout {
+        app.m.collection.pending=.None
+        cancel_catalog(mut app)
+        forget_private(mut app.m)
+        return
+    }
+    service_labels(mut app)
+    if app.m.collection.cancel || (offline && app.m.collection.running is .Some(_)) {cancel_catalog(mut app)}
+    if app.m.collection.pending is .Some(_) {
+        if app.sources.stale.len()>=3 {return}
+        if app.m.collection.running is .Some(_) {cancel_catalog(mut app);app.m.lib.loading=true}
+        if !demo && !offline && (app.request is .Account(_) || loading_account(app.account)) {return}
+        let .Some(d)=std.mem.replace(mut app.m.collection.pending,.None) else {return}
+        scan_catalog(mut app,d)
+    }
+    if !ready_job(app.sources.catalog) {return}
+    let issued=app.sources.catalog_login
+    if issued is .Some(_) && loading_account(app.account) {return}
+    if !holds_login(app.account,issued) {
+        cancel_catalog(mut app)
+        forget_private(mut app.m)
+        return
+    }
+    app.sources.catalog_login=.None
+    let bytes=collect(mut app.sources.catalog,.Receive)
+    let .Some(d)=std.mem.replace(mut app.m.collection.running,.None) else {return}
+    let reply=std.json.decode_bytes<CatalogReply>(bytes) ?? CatalogReply.Failed(.Invalid)
+    if reply is .Failed(.Login) && issued is .Some(_) {
+        expired_login(mut app)
+    }
+    finish_page(mut app,d,move reply)
+}

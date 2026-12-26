@@ -1,0 +1,211 @@
+"""Synthetic HLS cross-platform probe. No connection outside 127.0.0.1."""
+from __future__ import annotations
+
+import argparse
+import http.client
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+
+def fixture(dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=False)
+    clip = Path(__file__).resolve().parents[1] / "bloodcue-core/testdata/sync.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(clip), "-c", "copy",
+                    "-hls_playlist_type", "vod", "-hls_time", "2", "-hls_segment_type", "fmp4",
+                    "-hls_segment_filename", "part%d.m4s", "index.m3u8"], cwd=dest, check=True)
+    assert len(list(dest.glob("part*.m4s"))) == 8
+
+    # A second VOD fixture has a normal master with an alternate AAC
+    # rendition. All CMAF resources use the asset origin, for which the
+    # delivery cookie must be absent. The test executable has no HTTP
+    # transport for either upstream host. All bytes come from this clip.
+    split = dest / "split"
+    split.mkdir()
+    for track in ["audio", "video"]:
+        kind = track[0]
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(clip), "-map", f"0:{kind}:0",
+                        "-c", "copy", "-hls_playlist_type", "vod", "-hls_time", "2",
+                        "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", f"{kind}-init.cmf{kind}",
+                        "-hls_segment_filename", f"{kind}%d.cmf{kind}", "-f", "hls", f"{track}.m3u8"],
+                       cwd=split, check=True)
+        playlist = split / f"{track}.m3u8"
+        raw = playlist.read_text("utf-8")
+        files = sorted(split.glob(f"{kind}*.cmf{kind}"))
+        assert 9 <= len(files) <= 10
+        for path in files:
+            assert raw.count(path.name) == 1
+            raw = raw.replace(path.name, f"https://asset.domand.nicovideo.jp/fixture/{path.name}")
+        playlist.write_text(raw, encoding="utf-8")
+    (split / "index.m3u8").write_text(
+        '#EXTM3U\n#EXT-X-VERSION:7\n'
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="Japanese",LANGUAGE="ja",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=820000,RESOLUTION=480x270,FRAME-RATE=60.000,CODECS="avc1.64001E,mp4a.40.2",AUDIO="sound"\n'
+        'video.m3u8\n', encoding="utf-8")
+
+
+def get(base, path, method="GET", headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", base.port, timeout=6)
+    try:
+        conn.request(method, path, headers=headers or {})
+        resp = conn.getresponse()
+        body = resp.read()
+        assert resp.getheader("Cache-Control") == "no-store"
+        assert "Set-Cookie" not in resp.headers and "Location" not in resp.headers
+        return resp.status, resp.headers, body
+    finally:
+        conn.close()
+
+
+def manifest(base, path):
+    status, headers, body = get(base, path)
+    assert status == 200 and headers.get_content_type() == "application/vnd.apple.mpegurl"
+    raw = body.decode()
+    assert raw.startswith("#EXTM3U\n") and "domand" not in raw and "file:" not in raw
+    links = re.findall(r'http://[^"\s]+', raw)
+    assert get(base, path)[2].decode() == raw
+    for link in links:
+        ref = urlsplit(link)
+        assert ref.netloc == base.netloc and ref.scheme == "http"
+    return links
+
+
+def verify(url, media: Path, separate=False):
+    base = urlsplit(url)
+    assert base.scheme == "http" and base.hostname == "127.0.0.1" and base.port
+    assert re.fullmatch(r"/[a-f0-9]{48}/0\.m3u8", base.path)
+    links = manifest(base, base.path)
+    if separate:
+        assert len(links) == 2 and len(set(links)) == 2
+        master = links
+        links, names = [], []
+        for link, kind in zip(master, ("a", "v")):
+            sub = manifest(base, urlsplit(link).path)
+            assert 9 <= len(sub) <= 10
+            links.extend(sub)
+            names.append(f"{kind}-init.cmf{kind}")
+            names.extend(f"{kind}{i}.cmf{kind}" for i in range(len(sub)-1))
+    else:
+        names = ["init.mp4"] + [f"part{i}.m4s" for i in range(8)]
+    assert len(links) == len(names) == len(set(links))
+    for link, name in zip(links, names):
+        ref = urlsplit(link)
+        assert ref.netloc == base.netloc and ref.scheme == "http"
+        expected = (media / name).read_bytes()
+        status, headers, body = get(base, ref.path)
+        assert status == 200 and body == expected and int(headers["Content-Length"]) == len(expected)
+        status, headers, body = get(base, ref.path, "HEAD")
+        assert status == 200 and not body and int(headers["Content-Length"]) == len(expected)
+        status, headers, body = get(base, ref.path, headers={"Range": "bytes=2-43"})
+        assert status == 206 and body == expected[2:44]
+        assert headers["Content-Range"] == f"bytes 2-43/{len(expected)}"
+        status, headers, body = get(base, ref.path, headers={"Range": "bytes=-17"})
+        assert status == 206 and body == expected[-17:]
+    for method, path, headers in [
+            ("POST", base.path, {}), ("GET", "/wrong/0.m3u8", {}),
+            ("GET", base.path + "?upstream=x", {}), ("GET", base.path, {"Host": "example.invalid"}),
+            ("GET", base.path, {"Range": "bytes=3-2"}), ("GET", "/missing", {})]:
+        assert get(base, path, method, headers)[0] == 404
+    assert get(base, base.path)[0] == 200
+    count = len(names)
+    print(f"relay=verified manifest={3 if separate else 1} init={2 if separate else 1} "
+          f"fragments={count - (2 if separate else 1)} head={count} ranges={2*count} refused=6")
+
+
+def launch(args):
+    windows = os.name == "nt"
+    drive = None if windows else Path(os.environ["WINEPREFIX"]) / "drive_c"
+    with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-", dir=drive) as d:
+        directory = Path(d).resolve()
+        media = directory / "mock-hls"
+        source = args.fixture or (directory / "inputs")
+        if not args.fixture:
+            fixture(source)
+        shutil.copytree(source / "split" if args.split else source, media, ignore=shutil.ignore_patterns("split"))
+        profile = directory / "BloodCueStream"
+        ready = profile / "relay.txt"
+        path = str(directory) if windows else "C:\\" + directory.name
+        cmd = ([] if windows else ["wine64"]) + [str(args.exe.resolve()), "--profile-dir", path, "--demo"]
+        if args.whole or args.journey or args.decode:
+            args.engine = True
+        env = dict(os.environ, BLOODCUE_HLS_END="1" if args.whole else "0",
+                   BLOODCUE_RELAY="0" if args.engine else "1",
+                   BLOODCUE_ENGINE="decode" if args.decode else "1" if args.engine else "0", BLOOD_TRACE="1")
+        if args.whole:
+            env["BLOOD_POC_SPEED"] = args.whole
+        if args.journey:
+            env.update(BLOODCUE_PROFILE_STEP="play", BLOODCUE_TEST_DIR=path)
+        if args.engine and not windows and "127.0.0.1" in env.get("no_proxy", "").split(","):
+            # Wine WinINet expects semicolons, while GStreamer reads
+            # commas. Keep 127.0.0.1 covered by the existing local-only
+            # exemption with either delimiter for this child.
+            env["no_proxy"] = "127.0.0.1," + env["no_proxy"] + ";127.0.0.1"
+            # Wine's fallback GStreamer decoder reads local HTTP
+            # using the curl backend, which honors no_proxy.
+            env.setdefault("GST_PLUGIN_FEATURE_RANK", "curlhttpsrc:MAX,souphttpsrc:NONE")
+        if args.engine:
+            completed = subprocess.run(cmd, env=env, timeout=80, stdout=subprocess.PIPE)
+            status = [line.decode("ascii") for line in completed.stdout.splitlines()
+                      if re.fullmatch(rb"(?:engine|stream|journey)=[a-z0-9-]+", line)]
+            for marker in status:
+                print(marker)
+            required = {"engine=original", "engine=cancelled-preserved-reader-voice-surface",
+                        "engine=frame-audio-comments", "engine=complete" if args.whole else "engine=passed"}
+            if args.decode:
+                required = {"engine=decoded-video", "engine=decoded-pcm", "engine=decoded-seek"}
+            if args.journey:
+                required = {"journey=stream-reselect-kept-position", "journey=signed-grant", "journey=public-grant", "journey=expired-media-url",
+                            "journey=renewed-native-no-login", "journey=manual-reconnect-kept-state",
+                            "journey=permit-unauthorized", "journey=permit-401-kept-session",
+                            "journey=public-playback-no-webview", "journey=native-signed-row-public-thumbnail", "journey=anonymous-labels", "journey=signed-search", "journey=automatic", "journey=double-click-native-stream-audio-comments",
+                            "journey=economy", "journey=quality-position-voice-comments", "journey=high-refused",
+                            "journey=quality-rejected-kept-old-playback", "journey=logout-stopped-stream-no-browser"}
+            if completed.returncode or not required.issubset(status) or "engine=unavailable-preserved-reader-voice-surface" in status:
+                raise RuntimeError(f"Streaming probe incomplete, status {completed.returncode}")
+            return
+        proc = subprocess.Popen(cmd, env=env)
+        try:
+            end = time.monotonic() + 30
+            while not ready.exists() and time.monotonic() < end and proc.poll() is None:
+                time.sleep(0.05)
+            if not ready.exists():
+                raise RuntimeError(f"Relay not ready. Probe status {proc.poll()}")
+            url = ready.read_text(encoding="utf-8")
+            verify(url, media, args.split)
+        finally:
+            if proc.poll() is None and profile.exists():
+                (profile / "stop.txt").write_bytes(b"1")
+            try:
+                rc = proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+        if rc:
+            raise RuntimeError(f"Probe failed with {rc}")
+        print("relay=joined")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--generate", type=Path, help="Remux the built-in synthetic clip and exit")
+    p.add_argument("--exe", type=Path)
+    p.add_argument("--split", action="store_true", help="Use separate video and audio playlists with CMAF assets")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--decode", action="store_true", help="Decode and seek both streams without using an audio endpoint")
+    mode.add_argument("--journey", action="store_true", help="Signed synthetic catalog to HLS using the actual Windows UI")
+    p.add_argument("--engine", action="store_true", help="Require actual Windows HLS playback")
+    mode.add_argument("--whole", choices=["1","2"], help="Play HLS to completion at 1x or 2x for loopback verification")
+    p.add_argument("--fixture", type=Path)
+    opts = p.parse_args()
+    if opts.generate:
+        fixture(opts.generate.resolve())
+    elif opts.exe:
+        launch(opts)
+    else:
+        p.error("provide --exe or --generate")

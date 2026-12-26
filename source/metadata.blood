@@ -1,0 +1,83 @@
+namespace player
+
+/// Enrich only the published page. No labels can reorder a list, move
+/// its selection, rebind an open menu or overwrite authoritative values.
+priv fn begin_labels(mut app:App,visit:browse.Visit) needs {Win,Callbacks,std.Unsafe} {
+    if app.m.config.offline || app.m.collection.demo || app.sources.stale.len()>=3 ||
+        app.sources.labels.thread!=0 || visit.query!="" {return}
+    let q=browse.missing_labels(visit.route.section,app.m.collection.page)
+    if q.ids.len()==0 {return}
+    app.sources.label_revision=app.m.lib.revision
+    app.sources.labels=submit(Callbacks.labels_fn().raw(),std.json.encode(q))
+}
+priv fn service_labels(mut app:App) needs {Win,std.Unsafe} {
+    if app.sources.labels.thread==0 {return}
+    if app.m.config.offline || app.m.collection.demo || app.m.lib.loading ||
+        app.m.collection.pending is .Some(_) || app.sources.label_revision!=app.m.lib.revision {
+        retire(mut app.sources.stale,mut app.sources.labels)
+        return
+    }
+    if !ready_job(app.sources.labels) || app.s.down!=0 || app.m.popup.kind!=.Closed {return}
+    let raw=collect(mut app.sources.labels,.Receive)
+    let labels=std.json.decode_bytes<Vec<browse.LabelUpdate>>(raw) ?? return
+    if labels.len()==0 || labels.len()>100 || app.m.collection.page.items.len()!=app.m.lib.rows.len() {return}
+    let .Some(current)=browse.current(app.m.collection.trail) else {return}
+    for i in 0..app.m.collection.page.items.len() {
+        if !browse.supplement(mut app.m.collection.page.items[i],labels) {continue}
+        let next=result_entry(app.m.collection.page.items[i],false,current.route)
+        next.selected=app.m.lib.rows[i].selected
+        app.m.lib.rows[i]=move next
+        app.s.dirty=true
+    }
+}
+priv fn fetch_labels(cancel:u64,raw:[u8]) -> Vec<browse.LabelUpdate> needs {Win} {
+    let q=std.json.decode_bytes<browse.MissingLabels>(raw) ?? return []
+    let .Some(req)=browse.label_request(q) else {return []}
+    let http=open_http(.Thumbnail,cancel,Win.ticks()) ?? return []
+    defer close_http(move http)
+    let bytes=request_bytes(http,HttpsRequest {host:browse.SNAPSHOT,path:req.path.clone(),limit:2097152}) ?? return []
+    browse.metadata(q,bytes) ?? []
+}
+@c_fn("bc_labels")
+pub fn label_worker(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win} {
+        let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
+        if cancelled(cancel) {return 1u32}
+        let labels=fetch_labels(cancel,input_copy(block))
+        if !cancelled(cancel) {publish_result(block,std.json.encode(labels))}
+        0u32
+    }}
+}
+
+priv fn catalog_stamp(raw:str) -> str {
+    if raw.len()<20 || raw.len()>48 || (try std.time.parse_rfc3339(raw)) is .Err(_) {return ""}
+    let zone=if raw.ends_with("Z") {"UTC"} else {raw[raw.len()-6..raw.len()].clone()}
+    "${raw[0..10]} ${raw[11..16]} $zone"
+}
+priv fn result_entry(card:browse.Card,demo:bool,r:browse.Route) -> Entry {
+    let entry=card_entry(card,demo)
+    if card.masked || !card.playable || !browse.search(r.section) {return move entry}
+    let value=match r.order {
+        .Views=>card.views.clone(),.Likes=>card.likes.clone(),.Comments=>card.comments.clone(),.Lists=>card.lists.clone()
+        .Date=>catalog_stamp(card.date),.CommentDate=>catalog_stamp(card.latest)
+        .Duration=>if card.duration!=0 {bloodcue.time_text(card.duration*1000)} else {""}
+        _=>""
+    }
+    if value=="" {return move entry}
+    let date=short_date(card.date)
+    let subtitle="${browse.order_name(r.order)} $value"
+    if date!="" && r.order!=.Date {subtitle.push("   ·   $date")}
+    entry.subtitle=move subtitle
+    move entry
+}
+
+test "the selected sort metric distinguishes unavailable, zero and dated results" {
+    let item=browse.Card {route:browse.Route {section:.Watch,key:"sm2"},date:"2026-01-03T00:05:00+09:00"}
+    let q=browse.Route {section:.Search,key:"テスト",order:.Likes}
+    assert !result_entry(item,true,q).subtitle.contains("いいね")
+    item.likes="0"
+    assert result_entry(item,true,q).subtitle.starts_with("いいね！数 0")
+    q.order=.Date
+    assert result_entry(item,true,q).subtitle=="投稿日時 2026-01-03 00:05 +09:00"
+    assert catalog_stamp("2026-02-30T00:05:00+09:00")==""
+}

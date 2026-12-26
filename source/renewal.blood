@@ -1,0 +1,64 @@
+namespace player
+
+/// Only a rejected media URL can start automatic renewal. Reuse the
+/// normal permission and replacement paths, never the login UI. There
+/// is no periodic check. A failed retry requires a user action.
+priv fn renewable(m:Model) -> bool {
+    m.watch_id!="" && !m.demo && !m.config.offline && !m.config.clear_login &&
+        m.pending=="" && m.media==watch_address(m.watch_id)
+}
+priv fn replace_delivery(mut app:App,choice:delivery.Quality,reconnect:bool) -> bool needs {Win} {
+    if !renewable(app.m) || app.start_pending || app.p.t.state==.Ended {return false}
+    let video=app.m.watch_id.clone()
+    let title=app.m.media_title.clone()
+    queue_watch(mut app,video,title,0)
+    let .Some(ticket)=std.mem.replace(mut app.sources.wanted,.None) else {return false}
+    app.m.diagnostics.phase=if reconnect {.Reconnect} else {.Quality}
+    ticket.quality=choice
+    ticket.refresh=true
+    ticket.renewed=reconnect
+    app.sources.wanted=.Some(move ticket)
+    true
+}
+priv fn notice_expired_stream(mut app:App) needs {Win,Com,std.Unsafe} {
+    let live=app.sources.live
+    if app.sources.notified || !renewable(app.m) || app.start_pending || app.p.t.state==.Ended {return}
+    let rejected=delivery_rejected(live.notice)
+    if !rejected && !ready_job(live) {return}
+    app.sources.notified=true
+    let renew=rejected && Win.ticks()>=app.sources.renew_after
+    let choice=app.m.collection.prefs.quality
+    if renew && replace_delivery(mut app,choice,true) {
+        tell(mut app.m,"配信の有効期限を確認しています…",false)
+    } else {tell(mut app.m,"配信が中断しました。設定から再接続できます",true)}
+    app.s.dirty=true
+}
+priv fn retry_relay(mut app:App,ticket:PendingWatch) needs {Win,Com,std.Unsafe} {
+    cancel_open(mut app)
+    drop_stage(mut app)
+    if ticket.renewed || !holds_login(app.account,app.sources.live_login) ||
+        app.m.config.offline || app.m.config.clear_login || app.m.collection.demo {
+        watch_failed(mut app,"再接続できませんでした。視聴条件を確認してから再試行してください")
+        return
+    }
+    queue_watch(mut app,ticket.id,ticket.title,ticket.offset)
+    let .Some(retry)=std.mem.replace(mut app.sources.wanted,.None) else {return}
+    app.m.diagnostics.phase=.Reconnect
+    retry.quality=ticket.quality
+    retry.refresh=ticket.refresh
+    retry.renewed=true
+    app.sources.wanted=.Some(move retry)
+    tell(mut app.m,"新しい配信先に接続しています…",false)
+}
+test "a manually closed or superseded movie cannot start a delivery renewal" {
+    let m=Model {watch_id:"sm9",media:watch_address("sm9")}
+    assert renewable(m)
+    m.pending=watch_address("sm10")
+    assert !renewable(m)
+    m.pending=""
+    m.config.offline=true
+    assert !renewable(m)
+    m.config.offline=false
+    m.media=""
+    assert !renewable(m)
+}

@@ -1,0 +1,94 @@
+namespace delivery
+
+pub struct Read { index:u64, head:bool, range:str }
+priv fn decimal(s:str) -> Option<u64> {
+    if s=="" || s.len()>18 || !bloodcue.digits(s) {return .None}
+    .Some(std.text.parse_u64(s) ?? return .None)
+}
+pub fn valid_range(s:str) -> bool {
+    if !s.starts_with("bytes=") || s.len()>43 {return false}
+    let pair=s[6..s.len()].clone().split("-")
+    if pair.len()!=2 {return false}
+    if pair[0]=="" {return (decimal(pair[1]) ?? 0)>0}
+    let begin=decimal(pair[0]) ?? return false
+    pair[1]=="" || (decimal(pair[1]) ?? return false)>=begin
+}
+pub fn content_range(s:str,size:u64) -> bool {
+    if !s.starts_with("bytes ") || s.len()>64 || size==0 {return false}
+    let pair=s[6..s.len()].clone().split("/")
+    if pair.len()!=2 {return false}
+    let total=decimal(pair[1]) ?? return false
+    let ends=pair[0].split("-")
+    if ends.len()!=2 {return false}
+    let lo=decimal(ends[0]) ?? return false
+    let hi=decimal(ends[1]) ?? return false
+    hi<total && hi>=lo && hi-lo+1==size
+}
+pub fn authorize(t:Routes,header:str) -> Option<Read> {
+    if header.len()>16384 || !header.ends_with("\r\n\r\n") {return .None}
+    let lines=header[0..header.len()-4].clone().split("\r\n")
+    if lines.len()<2 || lines.len()>128 {return .None}
+    let req=lines[0].split(" ")
+    if req.len()!=3 || (req[0]!="GET" && req[0]!="HEAD") ||
+        (req[2]!="HTTP/1.1" && req[2]!="HTTP/1.0") || !req[1].starts_with(t.prefix) {return .None}
+    let path=req[1]
+    let dot=path.rfind(".") ?? return .None
+    if dot<=t.prefix.len() {return .None}
+    let idx=decimal(path[t.prefix.len()..dot].clone())?
+    if idx>=t.items.len() || target(t,idx)!=path {return .None}
+    let host=false
+    let range=""
+    for i in 1..lines.len() {
+        let line=lines[i]
+        for c in line.chars() {if (c<32 && c!=9) || c>126 {return .None}}
+        let at=line.find(":") ?? return .None
+        let name=std.text.ascii_lower_str(line[0..at].clone())
+        let value=line[at+1..line.len()].clone().trim()
+        if !token(name,128) {return .None}
+        match name {
+            "host" => {
+                if host || value!=t.host {return .None}
+                host=true
+            }
+            "range" => {
+                if range!="" || !valid_range(value) {return .None}
+                range=value
+            }
+            // A decoder may offer h2c on an HTTP/1.1 GET. Ignore the
+            // offer, reply with 1.1 and close. No upgrade is performed.
+            "upgrade" => if std.text.ascii_lower_str(value)!="h2c" {return .None}
+            "transfer-encoding" | "expect" => return .None
+            "content-length" => if value!="0" {return .None}
+            _ => {}
+        }
+    }
+    if !host {return .None}
+    if playlist(t.items[idx]) {range=""}
+    .Some(Read {index:idx,head:req[0]=="HEAD",range})
+}
+
+/// An nvapi response cannot set host-only cookies on delivery.domand.
+/// Only accept a cookie covering that host and the exact playlist path.
+pub fn set_bid(header:str,path:str) -> Option<str> {
+    if header.len()>16384 || !path.starts_with("/") {return .None}
+    let fields=header.split(";")
+    if fields.len()<3 || !fields[0].starts_with("domand_bid=") {return .None}
+    let value=fields[0][11..fields[0].len()].clone()
+    if !valid_bid(value) {return .None}
+    let scope=false
+    let matched=false
+    for i in 1..fields.len() {
+        let field=fields[i].trim()
+        let lower=std.text.ascii_lower_str(field)
+        if lower.starts_with("domain=") {
+            if scope || (lower!="domain=.nicovideo.jp" && lower!="domain=nicovideo.jp") {return .None}
+            scope=true
+        } else if lower.starts_with("path=") {
+            let prefix=field[5..field.len()].clone()
+            if matched || prefix=="" || !path.starts_with(prefix) {return .None}
+            if !prefix.ends_with("/") && path.len()!=prefix.len() && path.byte(prefix.len())!='/' && path.byte(prefix.len())!='?' {return .None}
+            matched=true
+        } else if lower.starts_with("max-age=") && (decimal(lower[8..lower.len()].clone()) ?? 0)==0 {return .None}
+    }
+    if scope && matched {.Some(value)} else {.None}
+}

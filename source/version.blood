@@ -1,0 +1,12 @@
+namespace player
+
+priv const PRODUCT_NAME:str="BloodCue Stream"
+priv const CLASS_NAME:str="BloodCueStreamWindow"
+priv const PROFILE_NAME:str="BloodCueStream"
+priv const PROJECT_VERSION:str="0.1.0-dev"
+priv const ARCH_LABEL:str="x64"
+priv const TARGET_ARM64:bool=false
+priv const COMMIT_ID:str="development"
+priv const ACCEPT_FILES:bool=false
+priv const OPEN_LABEL:str="動画を検索"
+priv const LIBRARY_STORE:str="catalog-panel.json"

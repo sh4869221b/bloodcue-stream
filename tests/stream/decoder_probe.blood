@@ -1,0 +1,48 @@
+namespace player
+
+/// Exercise the actual Media Foundation readers on hosts where XAudio2
+/// has no endpoint. This test must never relax production's voice check.
+priv fn sample_at(reader:u64,stream:MediaStream,target:u64) -> bool needs {Win,Com,std.Unsafe} {
+    for i in 0..256 {
+        let sample=read_sample(reader,stream) ?? return false
+        let has_buffer=sample.ptr is .Some(_)
+        let info=sample.info
+        release_sample(move sample)
+        if has_buffer && info.pts>=target {return info.pts<target+bloodcue.SECOND}
+        if info.end {return false}
+    }
+    false
+}
+
+priv fn decode_stream(url:str) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+    let pending=prepare_open(url,0,1)
+    if pending.task.thread==0 {return 91u8}
+    let ready=Win.wait(pending.task.thread,35000)==0
+    let OpenCandidate {data}=finish_open(mut pending)
+    defer {discard_candidate(OpenCandidate {data})}
+    if !ready || data.reader==0 || data.first==0 || data.pts>=bloodcue.SECOND {return 92u8}
+    log("engine=decoded-video")
+    if data.audio==0 || !sample_at(data.audio,.Audio,0) {return 93u8}
+    log("engine=decoded-pcm")
+    if data.length<15*bloodcue.SECOND || data.length>17*bloodcue.SECOND {return 94u8}
+    let target=5*bloodcue.SECOND
+    if !seek_reader(data.reader,target) || !sample_at(data.reader,.Video,target) {return 95u8}
+    if !seek_reader(data.audio,target) || !sample_at(data.audio,.Audio,target) {return 96u8}
+    log("engine=decoded-seek")
+    0u8
+}
+
+priv fn probe_decoder(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+    let job=demo_relay(q)
+    if job.thread==0 {return 97u8}
+    defer {let _=collect(mut job,.Discard)}
+    let start=Win.ticks()
+    while Win.ticks()-start<5000 {
+        if relay_state(job) is .Some(state) {
+            let .Ready(url)=state else {return 98u8}
+            return decode_stream(url)
+        }
+        Win.sleep(20)
+    }
+    99u8
+}

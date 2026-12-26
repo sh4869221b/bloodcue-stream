@@ -1,0 +1,68 @@
+namespace player
+
+priv fn session_source_probe(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    app.m.lib.prefs.thumbs=false
+    visit(mut app,browse.Route {section:.Search,key:"合成データ"})
+    if !settled(mut app) || app.m.collection.page.service!=.Signed || app.m.collection.page.items.len()!=1 {return false}
+    visit(mut app,browse.Route {section:.MyLists})
+    if !settled(mut app) || app.m.collection.page.service!=.Signed || app.m.collection.page.items.len()!=1 {return false}
+    visit(mut app,browse.Route {section:.Watch,key:"sm9"})
+    if !settled(mut app) || app.m.collection.page.service!=.SignedWatch || !modal(app.m) {return false}
+    let .Some(proof)=app.account.current else {return false}
+    let .Some(right)=(delivery.access(PROBE_WATCH,"sm9",.Auto) ?? .None) else {return false}
+    let request=HttpsRequest {host:browse.API,path:right.path.clone(),post:.Some(right.body.clone())}
+    let header=session_line(request,.Grant {id:"sm9"},proof) ?? return false
+    if header!="Cookie: user_session=$PROBE_LOGIN\r\n" {return false}
+    let .Some(root)=delivery.initial("https://delivery.domand.nicovideo.jp/hls/synthetic/master") else {return false}
+    if delivery.bid_header(root,"synthetic-delivery").contains("user_session") {return false}
+    log("probe=signed-search-lists-watch-native-grant")
+    true
+}
+
+priv fn cleared_session(app:App) -> bool needs {Win} {
+    !signed_in(app.account) && app.account.current is .None && app.account.store.raw=="{}" &&
+        !app.m.config.restore_login && app.m.login_status==WEB_NEED_LOGIN &&
+        !app.m.lib.loading && app.m.lib.visible.len()==0 && !modal(app.m) &&
+        app.m.collection.page.items.len()==0 && app.m.collection.trail.entries.len()==0 &&
+        app.sources.catalog.thread==0 && app.account.checking.thread==0 && app.request is .Idle && no_browser(app)
+}
+priv fn expiry_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+    let app=App {}
+    let clean=Launch {profile:q.profile.clone(),explicit:true}
+    if (try setup(mut app,clean)) is .Err(_) {return 114u8}
+    defer {cleanup(mut app)}
+    if !session_step(mut app,"seed") {return 115u8}
+    let rev=app.account.revision
+    let mine=browse.Route {section:.MyLists}
+    visit(mut app,mine)
+    if !settled(mut app) || app.m.collection.page.service!=.Signed || app.m.lib.visible.len()!=1 {return 116u8}
+    // Unsigned /videos returns 401. A signed private collection returns
+    // 403. Neither can turn a verified account into an anonymous one.
+    for route in [browse.Route {section:.Videos,key:"401"},browse.Route {section:.Mine,key:"403"}] {
+        visit(mut app,route)
+        if !settled(mut app) || app.m.lib.error!=browse.problem(.Refused) ||
+            !signed_in(app.account) || app.account.revision!=rev || app.m.lib.visible.len()!=1 {return 117u8}
+    }
+    log("probe=public-401-private-403-retained")
+    // Hold a successful reply before the UI can apply it. Expire the
+    // login locally, then drain the exact result that predates expiry.
+    scan_catalog(mut app,browse.destination(mine))
+    if app.sources.catalog.thread==0 || Win.wait(app.sources.catalog.thread,8000)!=0 ||
+        app.sources.catalog_login!=.Some(rev) {return 118u8}
+    app.account.expires=wall_ms()/1000
+    app.account.check_wall_at=0
+    service_account(mut app)
+    if !cleared_session(app) || !advance_test(mut app,200) || !cleared_session(app) {return 119u8}
+    log("probe=expiry-rejected-stale-list")
+    let value=SessionValue {value:PROBE_LOGIN,expires:wall_ms()/1000+3600}
+    let .Some(ticket)=protect_login(value,app.account.binding) else {return 120u8}
+    start_check(mut app,move ticket)
+    if !wait_session(mut app) || !signed_in(app.account) {return 121u8}
+    visit(mut app,mine)
+    if !settled(mut app) || app.m.lib.visible.len()!=1 {return 122u8}
+    visit(mut app,browse.Route {section:.Mine,key:"401"})
+    if !settled(mut app) || !advance_test(mut app,170) || !cleared_session(app) {return 123u8}
+    log("probe=explicit-login-required-no-browser")
+    log("probe=profile-expiry-ok")
+    0u8
+}

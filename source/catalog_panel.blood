@@ -1,0 +1,129 @@
+namespace player
+
+priv fn collection_toolbar(mut s:Screen,m:Model,r:Rect) needs {Win,Com,std.Unsafe} {
+    let t=s.palette
+    let w=r.w
+    let area=rect(10.0,9.0,w-112.0,32.0)
+    dropdown(mut s,CATALOG_MENU,area,if m.collection.demo {"デモ一覧"} else {"見つける"})
+    button(mut s,PARENT,rect(w-100.0,9.0,29.0,32.0),"‹",false)
+    button(mut s,CATALOG_FORWARD,rect(w-70.0,9.0,29.0,32.0),"›",false)
+    if m.lib.loading {
+        icon_button(mut s,CATALOG_STOP,rect(w-41.0,9.0,31.0,32.0),"読み込みを中止",false)
+    } else {icon_button(mut s,REFRESH,rect(w-41.0,9.0,31.0,32.0),"更新   F5",false)}
+    let prefs=m.collection.prefs
+    let tag=prefs.tag
+    let here=browse.current(m.collection.trail)
+    let title=if m.lib.loading {"読み込み中…"} else if here is .Some(v) {
+        ready_label(v.route,m.collection.page)
+    } else {"キーワード・動画ID・公式URL"}
+    let narrow=m.collection.narrowing
+    let available=!m.lib.loading && here is .Some(check) && browse.filterable(check.route.section)
+    if available {
+        button(mut s,NARROW_TITLES,rect(w-109.0,45.0,98.0,29.0),if narrow {"絞り込み解除"} else {"一覧内検索"},narrow)
+    }
+    let label=rect(15.0,46.0,w-if available {131.0f32} else {30.0f32},27.0)
+    fit_label(mut s,label,title,12.5,t.muted,false)
+    hit(mut s,903,label,title,false)
+    let search=rect(12.0,78.0,w-24.0,32.0)
+    pill(s.paint,search,7.0,t.raised)
+    let has_query=m.lib.filter!=""
+    let tag_area=rect(13.0,79.0,42.0,30.0)
+    if narrow {draw_text(mut s,tag_area,"題名",12.0,t.accent,2,true)}
+    else {button(mut s,CATALOG_TAG,tag_area,if tag {"タグ"} else {"語句"},tag)}
+    edit_box(mut s,SEARCH,rect(55.0,78.0,w-if has_query {124.0f32} else {99.0f32},32.0),
+        m.lib.filter,if narrow {"この一覧内で絞り込む"} else if tag {"完全一致タグ"} else {"検索   Ctrl+F"})
+    if has_query {icon_button(mut s,CLEAR_SEARCH,rect(w-69.0,79.0,25.0,30.0),"検索をクリア",false)}
+    let go=rect(w-43.0,79.0,30.0,30.0)
+    let fg=control(mut s,CATALOG_SUBMIT,go,"検索   Enter",false)
+    icon(s.paint,go,SEARCH,false,fg)
+    dropdown(mut s,SORT,rect(9.0,112.0,minf(164.0,w-95.0),26.0),browse.order_name(prefs.order))
+    if browse.ordered(prefs.order) {
+        icon_button(mut s,DIRECTION,rect(w-77.0,112.0,29.0,26.0),if prefs.ascending {"昇順"} else {"降順"},!prefs.ascending)
+    }
+    icon_button(mut s,COLUMNS,rect(w-42.0,112.0,30.0,26.0),"列・サムネイルの設定",false)
+}
+priv fn empty_collection(m:Model) -> str {
+    if m.lib.loading {"一覧を読み込んでいます…"}
+    else if m.lib.error!="" {m.lib.error.clone()}
+    else if m.lib.loaded && browse.current(m.collection.trail) is .Some(v) {empty_result(v,m.collection.page)}
+    else {"検索欄に入力して Enter"}
+}
+priv fn collection_footer(mut s:Screen,m:Model,r:Rect) needs {Com,std.Unsafe} {
+    let y=r.h-31.5
+    let w=r.w
+    let p=m.collection.page
+    let index=if browse.current(m.collection.trail) is .Some(v) {v.route.page} else {0u64}
+    let source=if p.service==.Snapshot {"スナップショット検索   "} else if m.collection.demo {"デモ   "} else {""}
+    let n=if p.total is .Some(count) {count} else {p.items.len()}
+    let unavailable=if p.unavailable>0 {"   利用不可 ${p.unavailable} 件"} else {""}
+    let filtered=browse.current(m.collection.trail) is .Some(v) && v.query!=""
+    let scope=if filtered {"絞り込み   "} else {source.clone()}
+    let pages=if p.total is .Some(total) && total>0 && !filtered &&
+        browse.current(m.collection.trail) is .Some(current) {
+        let size=browse.page_size(current.route.section)
+        " / ${1+(total-1)/size}"
+    } else {""}
+    let text=if m.lib.loading {"読み込み中…"} else {"$scope$n 件   ·   ${index+1}$pages ページ$unavailable"}
+    let area=rect(11.0,y,w-113.0,27.0)
+    fit_label(mut s,area,text,12.0,s.palette.muted,false)
+    hit(mut s,908,area,text,false)
+    if index>0 {
+        button(mut s,CATALOG_FIRST,rect(w-99.0,y,30.0,27.0),"|‹",false)
+        button(mut s,CATALOG_PREV,rect(w-68.0,y,30.0,27.0),"‹",false)
+    }
+    if p.more {button(mut s,CATALOG_NEXT,rect(w-37.0,y,30.0,27.0),"›",false)}
+}
+priv fn sort_choices(m:Model,mut menu:Vec<Choice>) {
+    for i in 0..browse.ORDERS.len() {
+        let order=browse.ORDERS[i]
+        item(mut menu,CATALOG_ORDER+i,browse.order_name(order),"",m.collection.prefs.order==order,true)
+    }
+}
+priv fn browse_menu(m:Model,area:Rect) -> Popup {
+    let p=Popup {kind:.Tools,x:area.x,y:bottom(area)+2.0}
+    item(mut p.items,SEARCH,"検索欄に移動","Ctrl+F",false,true)
+    item(mut p.items,CATALOG_TAG,"タグで検索","完全一致",m.collection.prefs.tag,true)
+    item(mut p.items,SAVED_WINDOW,"登録済み・視聴履歴","Ctrl+H",false,true)
+    let save=toolbar_pin(m) is .Some(_)
+    item(mut p.items,SAVE_ROUTE,if m.lib.loading {"読み込み中のページを登録"} else {"このページを登録"},"",false,save)
+    item(mut p.items,COPY_ROUTE,"このページのURLをコピー","",false,save)
+    if save && toolbar_visit(m) is .Some(v) && browse.list_url(v.route) is .Some(_) {
+        item(mut p.items,LIST_TOOL_URL,"go-nico-list 用のURLをコピー","",false,true)
+    }
+    item(mut p.items,CATALOG_MINE,"自分のマイリスト","",false,!m.config.offline || m.collection.demo)
+    item(mut p.items,LOGIN,"公式ログイン","",false,!m.config.offline && !m.collection.demo)
+    item(mut p.items,PARENT,"戻る","Backspace",false,browse.locate(m.collection.trail,.Back) is .Some(_))
+    item(mut p.items,CATALOG_FORWARD,"進む","",false,browse.locate(m.collection.trail,.Forward) is .Some(_))
+    let later=browse.current(m.collection.trail) is .Some(v) && v.route.page>0
+    item(mut p.items,CATALOG_FIRST,"最初のページ","",false,later)
+    item(mut p.items,CATALOG_PREV,"前のページ","",false,later)
+    item(mut p.items,CATALOG_NEXT,"次のページ","",false,m.collection.page.more)
+    item(mut p.items,SETTINGS,"設定","Ctrl+,",false,true)
+    move p
+}
+priv fn file_popup(m:Model,pos:u64,x:f32,y:f32) -> Popup {
+    let p=Popup {kind:.Files {row:pos,selected:m.lib.count,revision:m.lib.revision},x,y}
+    if pos<m.lib.visible.len() && m.lib.visible[pos]<m.collection.page.items.len() {
+        let c=m.collection.page.items[m.lib.visible[pos]]
+        let video=c.route.section==.Watch
+        p.detail=at(m.lib,pos).name.clone()
+        item(mut p.items,PLAY_ROW,if video {"再生"} else {"一覧を開く"},"Enter",false,c.playable && !c.masked)
+        if video {item(mut p.items,CATALOG_DETAIL,"動画詳細・概要欄","",false,browse.valid(c.route) && !c.masked)}
+        if !m.collection.demo && browse.valid(c.route) {
+            if !c.masked {
+                item(mut p.items,SAVE_ROW,"登録済みに追加","",false,true)
+                item(mut p.items,SAVED_COPY,"URLをコピー","",false,true)
+            }
+        }
+        if c.owner!="" && !c.masked {
+            item(mut p.items,CATALOG_OWNER,"投稿動画",c.author,false,true)
+            item(mut p.items,CATALOG_LISTS,"公開マイリスト","",false,true)
+            item(mut p.items,CATALOG_SERIES,"シリーズ一覧","",false,true)
+        }
+        if !c.masked {
+            for i in 0..c.tags.len() {item(mut p.items,CATALOG_TAGS+i,c.tags[i],"タグ検索",false,true)}
+        }
+    }
+    item(mut p.items,REFRESH,"更新","F5",false,true)
+    move p
+}

@@ -1,0 +1,55 @@
+namespace player
+
+/// Trigger one rejected GET through the real listener. The authority
+/// never leaves this process. Only this job's loopback port is allowed.
+priv fn refuse_playlist(job:Job,dir:str) -> bool needs {Win,std.Unsafe} {
+    let .Some(.Ready(local))=relay_state(job) else {return false}
+    if !own_source(local) || !basename(dir).starts_with("BloodCueStreamProbe-Hls-") {return false}
+    let slash=local[17..local.len()].clone().find("/") ?? return false
+    let port=std.text.parse_u64(local[17..17+slash].clone()) ?? return false
+    if port<1 || port>65535 {return false}
+    let path=local[17+slash..local.len()].clone()
+    let session=Win.open(wide("BloodCue local fixture"),1,0,0,0)
+    if session==0 {return false}
+    defer {let _=Win.close(session)}
+    if Win.timeouts(session,2000,2000,4000,4000)==0 {return false}
+    let conn=Win.connect(session,wide("127.0.0.1"),port.to_u16(),0)
+    if conn==0 {return false}
+    defer {let _=Win.close(conn)}
+    let req=Win.request(conn,wide("HEAD"),wide(path),0,0,0,0)
+    if req==0 {return false}
+    defer {let _=Win.close(req)}
+    if Win.option(req,63,[7],4)==0 || !normal_dir(join_path(dir,"refuse-once"),true) ||
+        Win.send(req,wide(""),0,[0],0,0,0)==0 || Win.receive(req,0)==0 {return false}
+    let value:[u32;1]=[0]
+    let n:[u32;1]=[4]
+    Win.headers(req,0x20000013,0,mut value,mut n,0)!=0 && value[0]==403 &&
+        job.notice!=0 && Win.wait(job.notice,4000)==0 && !ready_job(job) && relay_state(job) is .Some(.Ready(_))
+}
+
+priv fn renew_preserved(app:App,at:u64,comments:u64,rev:u64) -> bool needs {Win} {
+    app.m.watch_id=="sm9" && app.m.rows.len()==2 && app.flow.revision==comments &&
+        app.p.t.state==.Paused && app.p.t.media==at && app.p.t.speed==200 &&
+        app.p.a.muted && !app.p.a.running && app.p.audio_ok && app.p.t.source==.Voice &&
+        app.sources.live.thread!=0 && app.account.revision==rev && signed_in(app.account) && no_browser(app)
+}
+priv fn check_delivery_refresh(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let old=app.p.v.reader
+    let at=app.p.t.media
+    let comments=app.flow.revision
+    let revision=app.account.revision
+    if !refuse_playlist(app.sources.live,env("BLOODCUE_TEST_DIR")) {log("journey=expiry-trigger-failed");return false}
+    if !settled(mut app) || !advance_test(mut app,100) || old==app.p.v.reader ||
+        !renew_preserved(app,at,comments,revision) {return false}
+    log("journey=renewed-native-no-login")
+    let active=app.p.v.reader
+    if !child_click(mut app,SETTINGS,RECONNECT) || !settled(mut app) || !advance_test(mut app,100) ||
+        active==app.p.v.reader || !renew_preserved(app,at,comments,revision) {return false}
+    log("journey=manual-reconnect-kept-state")
+    let before=app.p.v.reader
+    queue_watch(mut app,"sm10","許可なし",0)
+    if !settled(mut app) || !advance_test(mut app,150) || !app.m.problem || before!=app.p.v.reader ||
+        !renew_preserved(app,at,comments,revision) {return false}
+    log("journey=permit-401-kept-session")
+    true
+}

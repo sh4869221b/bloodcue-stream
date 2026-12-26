@@ -1,0 +1,121 @@
+namespace player
+
+priv fn forget_private(mut m:Model) {
+    if m.collection.demo {return}
+    if !browse.credentials(m.collection.page.service) {
+        // Preserve the current public visit, including its refresh target.
+        // A back/forward entry must not restore a previous private list.
+        if browse.current(m.collection.trail) is .Some(visit) && !browse.private_page(visit.route.section) {
+            for entry in m.collection.trail.entries {
+                if browse.private_page(entry.route.section) {
+                    m.collection.trail=browse.Trail {entries:[visit.clone()]}
+                    return
+                }
+            }
+            return
+        }
+    }
+    filtering_mode(mut m,false)
+    m.collection.trail=browse.Trail {}
+    m.collection.detail=.None
+    m.popup=Popup {}
+    if !browse.credentials(m.collection.page.service) {return}
+    m.collection.page=browse.Page {}
+    m.lib.rows.clear()
+    m.lib.visible.clear()
+    m.lib.cursor=0
+    m.lib.top=0
+    m.lib.count=0
+    m.lib.loaded=false
+    m.lib.error=""
+    m.lib.revision+=1
+}
+/// Run synchronously with revocation. A completed worker is still an
+/// old account's response until it has been installed on the UI thread.
+priv fn forget_source_session(mut app:App) needs {Win} {
+    if app.m.collection.demo {return}
+    app.m.collection.pending=.None
+    if app.sources.catalog_login is .Some(_) || browse.credentials(app.m.collection.page.service) {
+        cancel_catalog(mut app)
+    }
+    forget_private(mut app.m)
+    app.s.dirty=true
+}
+priv fn scan_catalog(mut app:App,d:browse.Destination) needs {Win,Callbacks,Com,std.Unsafe} {
+    let r=d.visit.route
+    let demo=app.m.collection.demo
+    if !demo && app.m.config.offline {finish_page(mut app,d,.Failed(.Offline));return}
+    let signed=!demo && signed_in(app.account) && browse.request(r,true,0) is .Some(req) && browse.credentials(req.service)
+    app.sources.catalog_login=if signed {issued_login(app.account)} else {.None}
+    if signed {
+        let .Some(ticket)=app.account.current else {finish_page(mut app,d,.Failed(.Login));return}
+        let q=SignedCatalog {route:r.clone(),login:ticket.clone(),query:d.visit.query.clone()}
+        app.sources.catalog=submit(Callbacks.signed_catalog_fn().raw(),std.json.encode(q))
+    } else {
+        let q=CatalogQuery {route:r.clone(),demo,query:d.visit.query.clone()}
+        app.sources.catalog=submit(Callbacks.catalog_fn().raw(),std.json.encode(q))
+    }
+    if app.sources.catalog.thread==0 {finish_page(mut app,d,.Failed(.Network));return}
+    app.m.collection.running=.Some(d.clone())
+    app.m.lib.loading=true
+}
+
+test "revocation keeps a current public listing without a path back to a private list" {
+    let m=Model {}
+    let mine=browse.Route {section:.MyLists}
+    let videos=browse.Route {section:.Videos,key:"125"}
+    assert install_catalog(mut m,browse.destination(mine),browse.decode(mine,.Signed,browse.sample(mine))?)
+    assert install_catalog(mut m,browse.destination(videos),browse.decode(videos,.Public,browse.sample(videos))?)
+    assert m.collection.trail.entries.len()==2 && m.lib.visible.len()>0
+    let rev=m.lib.revision
+    forget_private(mut m)
+    assert m.lib.loaded && m.lib.visible.len()>0 && m.lib.revision==rev
+    assert browse.current(m.collection.trail) is .Some(v) && v.route==videos
+    assert browse.locate(m.collection.trail,.Back) is .None
+}
+
+test "logout removes signed results, selection, back stack, detail and stale row commands" {
+    let m=Model {}
+    let mine=browse.Route {section:.MyLists}
+    let page=browse.decode(mine,.Signed,browse.sample(mine))?
+    assert install_catalog(mut m,browse.destination(mine),move page)
+    m.popup=file_popup(m,0,12.0,34.0)
+    let rev=m.lib.revision
+    forget_private(mut m)
+    assert !m.lib.loaded && m.lib.rows.len()==0 && m.lib.revision>rev && m.lib.visible.len()==0
+    assert m.collection.trail.entries.len()==0 && m.collection.page.items.len()==0 && m.popup.kind==.Closed
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields:true)
+priv struct SignedCatalog {route:browse.Route,login:ProtectedLogin,query:str=""}
+
+priv fn signed_page(q:SignedCatalog,cancel:u64) -> browse.Page needs {Win} fails {browse.Failure} {
+    if q.query!="" {
+        if q.route.section!=.Mine {fail .Refused}
+        return collection_titles(CatalogQuery {route:q.route.clone(),query:q.query.clone()},cancel,.Some(q.login.clone()))?
+    }
+    let stamp=wall_ms()
+    let .Some(req)=browse.request(q.route,true,stamp) else {fail .Invalid}
+    if !browse.credentials(req.service) {fail .Refused}
+    let http=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
+    defer close_http(move http)
+    let op=NativeEndpoint.Read {route:q.route.clone(),stamp}
+    let data=try {authorized_get(http,op,q.login)?} catch {e=>fail browse_failure(e)}
+    if req.service==.SignedWatch && (browse.viewer_problem(data,q.route.key) ?? .Some(.Invalid)) is .Some(problem) {fail problem}
+    browse.decode(q.route,req.service,data)?
+}
+@c_fn("bc_signed_catalog")
+pub fn signed_catalog_worker(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win} {
+        let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
+        let q=std.json.decode_bytes<SignedCatalog>(input_copy(block)) ?? return 1u32
+        if cancelled(cancel) {return 1u32}
+        let result=match try signed_page(q,cancel) {
+            .Ok(page)=>CatalogReply.Found(move page)
+            .Err(reason)=>CatalogReply.Failed(reason)
+        }
+        if !cancelled(cancel) {publish_result(block,std.json.encode(result))}
+        0u32
+    }}
+}

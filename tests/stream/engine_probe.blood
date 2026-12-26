@@ -1,0 +1,74 @@
+namespace player
+
+/// No production service or account is consulted. The only change at
+/// the staging boundary is a test-only Fragments layer on a real socket.
+priv fn probe_draft(mut app:App,q:Launch) -> bool needs {Win,Callbacks,std.Unsafe} {
+    cancel_open(mut app)
+    app.m.pending=watch_address(browse.DEMO_ID)
+    app.m.pending_demo=true
+    app.m.diagnostics=Diagnosis {route:.Stream,stage:.Waiting,since:Win.ticks()}
+    app.sources.wanted=.Some(PendingWatch {generation:app.m.generation,id:browse.DEMO_ID,title:"配信デモ",
+        offset:0,quality:.Auto})
+    app.sources.stage.generation=app.m.generation
+    app.sources.stage.job=demo_relay(q)
+    app.sources.stage.job.thread!=0
+}
+priv fn probe_engine(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+    let entire=env("BLOODCUE_HLS_END")=="1"
+    let settings=Settings {offline:true,volume:if entire {0u64} else {50u64}}
+    if !atomic_write(join_path(q.profile,"settings.json"),std.json.encode(settings),.Create) {return 41u8}
+    let app=App {}
+    if (try setup(mut app,q)) is .Err(_) {return 42u8}
+    defer {cleanup(mut app)}
+    if !wait_playing(mut app) {return 43u8}
+    let tex=app.g.surface.texture
+    let voice=app.p.a.voice
+    let reader=app.p.v.reader
+    let previous=app.m.media.clone()
+    let speed=app.p.t.speed
+    log("engine=original")
+    if !probe_draft(mut app,q) {return 44u8}
+    cancel_open(mut app)
+    if !advance_test(mut app,200) || app.sources.stage.job.thread!=0 ||
+       app.p.v.reader!=reader || app.p.a.voice!=voice || app.g.surface.texture!=tex ||
+       app.m.media!=previous || app.m.rows.len()!=12 || app.m.config.speed!=speed {return 45u8}
+    log("engine=cancelled-preserved-reader-voice-surface")
+    if entire {app.m.config.volume=65}
+    if !probe_draft(mut app,q) {return 46u8}
+    let start=Win.ticks()
+    while app.m.pending!="" && Win.ticks()-start<35000 {
+        if !advance_test(mut app,1) {return 47u8}
+    }
+    if app.m.watch_id!=browse.DEMO_ID {
+        if app.p.v.reader!=reader || app.p.a.voice!=voice || app.g.surface.texture!=tex ||
+           app.m.media!=previous || app.m.rows.len()!=12 || app.m.config.speed!=speed {return 48u8}
+        log("engine=unavailable-preserved-reader-voice-surface")
+        if app.m.diagnostics.stage is .Failed(.Timeout) {log("engine=timeout")}
+        return 49u8
+    }
+    if !advance_test(mut app,650) || !app.p.audio_ok || !app.p.v.ready || app.p.v.uploaded<2 ||
+        app.p.t.media==0 || app.m.rows.len()!=12 || app.p.t.source!=.Voice || app.start_pending {return 50u8}
+    log("engine=frame-audio-comments")
+    if entire {
+        while app.p.t.state==.Playing && Win.ticks()-start<50000 {
+            if !advance_test(mut app,20) {return 59u8}
+        }
+        if app.p.t.state!=.Ended || app.p.t.speed!=speed || app.p.t.media<150000000 || !app.p.audio_ok {return 60u8}
+        if !no_browser(app) {return 61u8}
+        log("engine=complete")
+        return 0u8
+    }
+    if !test_click(mut app,PAUSE) || app.p.t.state!=.Paused {return 51u8}
+    if !test_click(mut app,FORWARD) || app.p.t.media<50000000 {return 52u8}
+    if !test_click(mut app,MUTE) || !app.p.a.muted {return 53u8}
+    if !test_click(mut app,MUTE) || app.p.a.muted {return 54u8}
+    if !set_rate(mut app,200) || app.m.config.speed!=200 || app.p.t.speed!=200 {return 55u8}
+    if !test_click(mut app,PAUSE) || !advance_test(mut app,1500) || app.p.t.source!=.Voice ||
+        app.p.t.state!=.Playing || app.p.t.media<=50000000 {return 56u8}
+    if !test_key(mut app,app.s.hwnd,122) || !app.m.full || !test_key(mut app,app.s.hwnd,27) {return 57u8}
+    close_media(mut app)
+    if !advance_test(mut app,200) || app.p.v.reader!=0 || app.sources.live.thread!=0 {return 58u8}
+    if !no_browser(app) {return 61u8}
+    log("engine=passed")
+    0u8
+}

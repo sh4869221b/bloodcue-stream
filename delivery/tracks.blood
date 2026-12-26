@@ -1,0 +1,95 @@
+namespace delivery
+
+@derive(Copy, Eq, std.Json)
+pub enum Quality { Auto, Economy, Highest }
+
+pub fn name(q:Quality) -> str {
+    match q {.Auto=>"自動",.Economy=>"低画質",.Highest=>"最高画質"}
+}
+
+/// Ephemeral. Never store this value in a catalog page, diagnostic or
+/// preferences. It only authorizes the exact watch-id / track request.
+pub struct Access {
+    path:str
+    right:str
+    body:str
+}
+priv struct Track {id:str, rank:u64}
+
+priv fn token(value:str,max:u64) -> bool {
+    if value=="" || value.len()>max {return false}
+    for c in value.chars() {if c<33 || c>126 {return false}}
+    true
+}
+priv fn available(input:std.json.Cursor) -> Vec<Track> fails {std.json.Bad} {
+    let list=input
+    let rows:Vec<Track>=[]
+    let seen:Set<str>=Set.new()
+    let ordinal=0u64
+    loop {
+        let .Some(x)=list.next_elem()? else {break}
+        ordinal+=1
+        if ordinal>128 || !bloodcue.unique_fields(x)? {return []}
+        if !(x.field("isAvailable")?.as_bool()?) {continue}
+        let id=x.field("id")?.as_str()?
+        if !token(id,192) || !seen.insert(id.clone()) {continue}
+        let level=x.field("qualityLevel")?.as_u64()?
+        if level>1000000 {return []}
+        rows.push(Track {id,rank:level*256+ordinal})
+    }
+    rows.sort_by_key {t=>t.rank}
+    rows
+}
+
+priv fn outputs(v:Vec<Track>,a:Vec<Track>,q:Quality) -> Option<str> {
+    if v.len()==0 || a.len()==0 || v.len()*a.len()>512 {return .None}
+    let pairs:Vec<Vec<str>>=[]
+    match q {
+        .Auto => for video in v {
+            for audio in a {pairs.push([video.id.clone(),audio.id.clone()])}
+        }
+        .Economy => pairs.push([v[0].id.clone(),a[0].id.clone()])
+        .Highest => pairs.push([v[v.len()-1].id.clone(),a[a.len()-1].id.clone()])
+    }
+    let data=std.json.encode(pairs)
+    .Some("{\"outputs\":$data}")
+}
+
+pub fn access(bytes:[u8],id:str,q:Quality) -> Option<Access> fails {std.json.Bad} {
+    if bytes.len()>bloodcue.MAX_REPLY || !browse.watch_id(id) {return .None}
+    let src=std.json.Cursor.new(bytes)
+    let .Some(root)=src.next_doc()? else {return .None}
+    let meta=root.field("meta")?
+    if !bloodcue.unique_fields(root)? || !bloodcue.unique_fields(meta)? ||
+        meta.field("status")?.as_u64()?!=200 {return .None}
+    let data=root.field("data")?
+    let video=data.field("video")?
+    let client=data.field("client")?
+    let media=data.field("media")?
+    let domand=media.field("domand")?
+    if !bloodcue.unique_fields(data)? || !bloodcue.unique_fields(video)? ||
+       !bloodcue.unique_fields(client)? || !bloodcue.unique_fields(media)? ||
+       !bloodcue.unique_fields(domand)? || video.field("id")?.as_str()?!=id {return .None}
+    let track=client.field("watchTrackId")?.as_str()?
+    let right=domand.field("accessRightKey")?.as_str()?
+    if !token(right,16384) || !token(track,512) {return .None}
+    let .Some(body)=outputs(available(domand.field("videos")?)?,available(domand.field("audios")?)?,q)
+        else {return .None}
+    if !src.at_end() {return .None}
+    .Some(Access {path:"/v1/watch/$id/access-rights/hls?actionTrackId=${browse.component(track)}",right,body})
+}
+
+pub fn granted(bytes:[u8]) -> Option<str> fails {std.json.Bad} {
+    if bytes.len()>262144 {return .None}
+    let src=std.json.Cursor.new(bytes)
+    let .Some(root)=src.next_doc()? else {return .None}
+    let meta=root.field("meta")?
+    let status=meta.field("status")?.as_u64()?
+    if !bloodcue.unique_fields(root)? || !bloodcue.unique_fields(meta)? ||
+       (status!=200 && status!=201) {return .None}
+    let data=root.field("data")?
+    if !bloodcue.unique_fields(data)? {return .None}
+    let url=data.field("contentUrl")?.as_str()?
+    if !src.at_end() {return .None}
+    .Some(url)
+}

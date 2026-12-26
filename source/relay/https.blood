@@ -1,0 +1,155 @@
+namespace player
+
+/// Restricted playback service. Only fixed watch/access endpoints and
+/// Resources issued by delivery.resolve enter this path. No browser auth,
+/// redirect, automatic cookies, or credential logging on media requests.
+priv struct Permit { root:delivery.Resource,bid:str,scope:str="/" }
+priv enum MediaRequest {
+    Grant {access:delivery.Access,id:str,login:Option<ProtectedLogin>}
+    Fragment {resource:delivery.Resource,range:str,bid:str}
+}
+priv enum MediaReply { Issued(Permit),Chunk(MediaChunk) }
+
+priv fn media_header(req:u64,kind:u32,mut index:[u32;1]) -> str needs {StreamNet} {
+    let bytes=Vec.filled<u16>(16385,0)
+    let size:[u32;1]=[32770]
+    if StreamNet.header(req,kind,0,mut bytes,mut size,mut index)==0 || size[0]>32768 || (size[0]&1)!=0 {return ""}
+    utf16z(bytes)
+}
+priv fn single_header(req:u64,kind:u32) -> str needs {StreamNet} {
+    let i:[u32;1]=[0]
+    media_header(req,kind,mut i)
+}
+priv fn read_permit(req:u64,bytes:[u8]) -> Option<Permit> needs {StreamNet} {
+    let url=(delivery.granted(bytes) ?? .None)?
+    let root=delivery.initial(url)?
+    let cursor:[u32;1]=[0]
+    for _i in 0..32 {
+        let field=media_header(req,43,mut cursor)
+        if field=="" {break}
+        if delivery.set_bid(field,root.path) is .Some(bid) {
+            for attr in field.split(";") {
+                let part=attr.trim()
+                if std.text.ascii_lower_str(part).starts_with("path=") {
+                    return .Some(Permit {root,bid,scope:part[5..part.len()].clone()})
+                }
+            }
+        }
+    }
+    .None
+}
+priv fn resource_mime(header:str) -> str {
+    let parts=header.split(";")
+    if parts.len()==0 {return ""}
+    let mime=std.text.ascii_lower_str(parts[0].trim())
+    match mime {
+        "application/vnd.apple.mpegurl" | "application/x-mpegurl" | "audio/mpegurl" | "audio/x-mpegurl" => mime_of(".m3u8")
+        "video/mp4" | "audio/mp4" | "video/mp2t" | "audio/aac" | "audio/mp4a-latm" | "video/iso.segment" | "audio/iso.segment" => mime
+        _ => ""
+    }
+}
+
+priv fn media_response(session:HttpSession,query:MediaRequest) -> MediaReply
+    needs {Win,StreamNet} fails {HttpFailure}
+{
+    check_request(session)?
+    let extra=""
+    let accept_range=false
+    let post=false
+    let request=match query {
+        .Grant {access,id,login} => {
+            post=true
+            extra="Content-Type: application/json\r\nX-Access-Right-Key: ${access.right}\r\nX-Request-With: https://www.nicovideo.jp\r\n"
+            let req=HttpsRequest {host:browse.API,path:access.path.clone(),post:.Some(access.body.clone()),limit:262144}
+            if login is .Some(proof) {extra.push(session_line(req,.Grant {id:id.clone()},proof)?)}
+            req
+        }
+        .Fragment {resource,range,bid} => {
+            extra=delivery.bid_header(resource,bid)
+            if range!="" && !delivery.playlist(resource) && delivery.valid_range(range) {
+                extra="${extra}Range: $range\r\n"
+                accept_range=true
+            }
+            HttpsRequest {host:delivery.hostname(resource.origin),path:resource.path.clone(),
+                content:.Binary,limit:if delivery.playlist(resource) {4194304u64} else {67108864u64}}
+        }
+    }
+    send_media(session,request,extra,accept_range,post)?
+}
+
+/// A watch signed with an account is distinct from the subsequent
+/// content permit, embedded playlists and CDN URLs. None of those can
+/// revoke the account, even when a permission service returns HTTP 401.
+priv fn media_problem(e:HttpFailure) -> browse.Failure {
+    if e is .Status(401) {return .Refused}
+    browse_failure(e)
+}
+priv fn fragment_problem(e:HttpFailure) -> browse.Failure {
+    if e is .Status(410) {return .Refused}
+    media_problem(e)
+}
+priv fn watch_problem(e:HttpFailure,signed:bool) -> browse.Failure {
+    if signed {browse_failure(e)} else {media_problem(e)}
+}
+priv fn permit_stream(id:str,quality:delivery.Quality,login:Option<ProtectedLogin>,cancel:u64) -> Permit
+    needs {Win,StreamNet} fails {browse.Failure}
+{
+    let r=browse.Route {section:.Watch,key:id.clone()}
+    let stamp=wall_ms()
+    let .Some(req)=browse.request(r,login is .Some(_),stamp) else {fail .Invalid}
+    let session=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
+    defer {close_http(move session)}
+    let watch=HttpsRequest {host:browse.hostname(req.service),path:req.path.clone()}
+    let raw=try {
+        if login is .Some(proof) {authorized_get(session,.Read {route:r.clone(),stamp},proof)?}
+        else {request_bytes(session,watch)?}
+    } catch {e=>fail watch_problem(e,login is .Some(_))}
+    if login is .Some(_) && (browse.viewer_problem(raw,id) ?? .Some(.Invalid)) is .Some(issue) {fail issue}
+    let .Some(right)=(delivery.access(raw,id,quality) ?? .None) else {fail .Unavailable}
+    let query=MediaRequest.Grant {access:move right,id:id.clone(),login:login.clone()}
+    let reply=try {media_response(session,query)?} catch {e=>fail media_problem(e)}
+    let .Issued(grant)=reply else {fail .Invalid}
+    move grant
+}
+
+priv fn covers(prefix:str,path:str) -> bool {
+    prefix!="" && path.starts_with(prefix) && (path.len()==prefix.len() || prefix.ends_with("/") ||
+        path.byte(prefix.len())=='/' || path.byte(prefix.len())=='?')
+}
+
+priv layer Fragments.Https(grant:Permit,cancel:u64): Fragments needs {Win,StreamNet} {
+    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
+        let session=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
+        defer {close_http(move session)}
+        let bid=if resource.origin==.Delivery && covers(grant.scope,resource.path) {grant.bid.clone()} else {""}
+        let query=MediaRequest.Fragment {resource:resource.clone(),range:range.clone(),bid}
+        let reply=try {media_response(session,query)?} catch {e=>fail fragment_problem(e)}
+        let .Chunk(c)=reply else {fail .Invalid}
+        move c
+    }
+}
+
+test "HLS response headers cannot expand cookie scope or inject downstream headers" {
+    assert covers("/media","/media/file.m4s") && !covers("/media","/mediabox/file.m4s")
+    assert covers("/","/video") && !covers("","/video")
+    assert resource_mime("video/MP4; codecs=sample")=="video/mp4"
+    assert resource_mime("video/mp4\r\nFake: header")=="" && resource_mime("text/html")==""
+}
+
+priv fn stream_worker(block:u64) needs {Win,StreamNet,std.Unsafe} fails {browse.Failure} {
+    let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
+    let q=std.json.decode_bytes<PlayQuery>(input_copy(block)) ?? fail .Invalid
+    if !browse.watch_id(q.id) || cancelled(cancel) {fail .Cancelled}
+    let grant=permit_stream(q.id,q.quality,q.login,cancel)?
+    provide {Fragments.Https(grant,cancel)} {serve_stream(block,grant.root,q.notice)?}
+}
+
+test "only the signed watch 401 is login evidence, never a permit or CDN status" {
+    assert watch_problem(.Status(401),true)==.Login
+    assert watch_problem(.Status(401),false)==.Refused
+    for code in [401u32,403u32,410u32,429u32,502u32] {assert media_problem(.Status(code))!=.Login}
+    assert watch_problem(.Status(403),true)==.Refused
+    assert fragment_problem(.Status(410))==.Refused && fragment_problem(.Status(401))==.Refused
+    assert fragment_problem(.Status(403))==.Refused && fragment_problem(.Status(429))==.Busy
+    assert watch_problem(.Deadline,true)==.Network && media_problem(.Deadline)==.Network
+}

@@ -1,0 +1,75 @@
+namespace player
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct PlayQuery { id:str,quality:delivery.Quality,login:Option<ProtectedLogin>=.None,notice:u64=0 }
+
+@derive(std.Json)
+priv enum RelayState { Ready(str),Failed(browse.Failure) }
+
+/// A relay owns a single, immutable ready message until cancellation.
+/// The lock also serializes cancellation with publication. Only collect()
+/// frees the buffer, after the relay and its WinHTTP requests have exited.
+priv fn publish_relay(block:u64,state:RelayState) needs {Win,std.Unsafe} {
+    Win.srw_lock(block+COMMIT_LOCK)
+    defer {Win.srw_unlock(block+COMMIT_LOCK)}
+    if std.ffi.Ptr.from_raw<u64>(block).read_at(2)==0 {
+        publish_result(block,std.json.encode(state))
+    }
+}
+priv fn relay_state(job:Job) -> Option<RelayState> needs {Win,std.Unsafe} {
+    if job.thread==0 || job.gate==0 {return .None}
+    let bytes:Vec<u8>=[]
+    Win.srw_lock(job.gate)
+    let header=std.ffi.Ptr.from_raw<u64>(job.block)
+    let n=header.read_at(1)
+    let ptr=header.read_at(2)
+    if ptr!=0 && n>0 && n<4096 {
+        bytes=Vec.filled<u8>(n,0)
+        Win.copy_out(mut bytes,ptr,n)
+    }
+    Win.srw_unlock(job.gate)
+    if bytes.len()!=0 {return .Some(std.json.decode_bytes<RelayState>(bytes) ?? .Failed(.Invalid))}
+    if ready_job(job) {return .Some(.Failed(.Network))}
+    .None
+}
+
+priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64) needs {Win,StreamNet,Fragments,std.Unsafe} fails {browse.Failure} {
+    let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
+    let secret=random_job_key()
+    if secret.len()!=64 {fail .Network}
+    let startup:[u64;64]=[0;64]
+    if StreamNet.startup(0x202,mut startup)!=0 {fail .Network}
+    defer {let _=StreamNet.cleanup()}
+    let fd=StreamNet.tcp(2,1,6)
+    if fd==BAD_HANDLE {fail .Network}
+    defer {let _=StreamNet.close(fd)}
+    let .Some(port)=listen_local(fd) else {fail .Network}
+    let .Some(t)=delivery.routes(root,port,secret[0..48].clone()) else {fail .Invalid}
+    publish_relay(block,.Ready(delivery.link(t,0)))
+    while !cancelled(cancel) {
+        // WSAPOLLFD = SOCKET, POLLRDNORM, revents, alignment padding.
+        let fields:[u64;2]=[fd,256]
+        let ready=StreamNet.poll(mut fields,1,60)
+        if ready<0 {return}
+        if ready==0 {continue}
+        if (fields[1]&0x1000000)==0 {return}
+        // Keep serving the incumbent reader until its replacement is
+        // committed or cancelled. A refused segment need not invalidate
+        // every other segment, the account or the already queued samples.
+        if (try serve_peer(fd,cancel,mut t)) is .Err(.Refused) && notice!=0 {
+            let _=Win.signal(notice)
+        }
+    }
+}
+
+@c_fn("bc_relay")
+pub fn relay_worker(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win,StreamNet} {
+        if (try stream_worker(block)) is .Err(err) {
+            publish_relay(block,.Failed(err))
+            return 1u32
+        }
+        0u32
+    }}
+}

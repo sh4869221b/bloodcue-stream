@@ -1,0 +1,123 @@
+namespace player
+
+/// Kept outside of Win so the Local adapter has no inbound network code.
+priv extern service StreamNet {
+    fn startup(version:u16,@ptr mut data:[u64]) -> i32 = "WSAStartup"
+    fn cleanup() -> i32 = "WSACleanup"
+    fn poll(@ptr mut fields:[u64],count:u32,delay:i32) -> i32 = "WSAPoll"
+    fn tcp(family:i32,kind:i32,protocol:i32) -> u64 = "socket"
+    fn option(fd:u64,level:i32,option:i32,@ptr value:[u32],size:i32) -> i32 = "setsockopt"
+    fn bind_local(fd:u64,@ptr address:[u32],size:i32) -> i32 = "bind"
+    fn address(fd:u64,@ptr mut address:[u32],@ptr mut size:[i32]) -> i32 = "getsockname"
+    fn listen(fd:u64,count:i32) -> i32 = "listen"
+    fn accept(fd:u64,@ptr mut peer:[u32],@ptr mut size:[i32]) -> u64 = "accept"
+    fn receive(fd:u64,@ptr mut bytes:[u8],len:i32,flags:i32) -> i32 = "recv"
+    fn send(fd:u64,@ptr bytes:[u8],len:i32,flags:i32) -> i32 = "send"
+    fn close(fd:u64) -> i32 = "closesocket"
+    fn header(req:u64,kind:u32,name:u64,@ptr mut data:[u16],@ptr mut size:[u32],@ptr mut index:[u32]) -> i32 = "WinHttpQueryHeaders"
+}
+
+priv const LOCALHOST:u32=0x0100007f
+
+priv fn listen_local(fd:u64) -> Option<u64> needs {StreamNet} {
+    // sockaddr_in, AF_INET + system-assigned port, 127.0.0.1 in network order.
+    let address:[u32;4]=[2,LOCALHOST,0,0]
+    let size:[i32;1]=[16]
+    if StreamNet.option(fd,65535,-5,[1],4)!=0 ||
+        StreamNet.bind_local(fd,address,16)!=0 ||
+        StreamNet.address(fd,mut address,mut size)!=0 || size[0]!=16 ||
+        address[1]!=LOCALHOST || StreamNet.listen(fd,16)!=0 {return .None}
+    let hi=address[0]>>16
+    .Some((((hi&255)<<8)|(hi>>8)).to_u64())
+}
+
+priv fn receive_header(peer:u64) -> Option<str> needs {Win,StreamNet} {
+    let start=Win.ticks()
+    let bytes:Vec<u8>=[]
+    let part:[u8;2048]=[0;2048]
+    while bytes.len()<16384 && Win.ticks()-start<3000 {
+        let n=StreamNet.receive(peer,mut part,2048,0)
+        if n<=0 {return .None}
+        bytes.push_bytes(part[0..n.to_u64()])
+        let end=bytes.len()
+        if end>=4 && bytes[end-4]==13 && bytes[end-3]==10 && bytes[end-2]==13 && bytes[end-1]==10 {
+            return .Some(std.bytes.to_str(bytes) ?? return .None)
+        }
+    }
+    .None
+}
+priv fn transmit(peer:u64,data:[u8],cancel:u64) -> bool needs {Win,StreamNet} {
+    let start=Win.ticks()
+    let pos=0u64
+    while pos<data.len() {
+        if cancelled(cancel) || Win.ticks()-start>20000 {return false}
+        let last=std.num.min(pos+65536,data.len())
+        let n=StreamNet.send(peer,data[pos..last],(last-pos).to_i32(),0)
+        if n<=0 {return false}
+        pos+=n.to_u64()
+    }
+    true
+}
+
+priv fn reject_read(fd:u64,cancel:u64,status:str) needs {Win,StreamNet} {
+    let _=transmit(fd,"HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",cancel)
+}
+
+priv fn mime_of(ext:str) -> str {
+    match ext {
+        ".m3u8"=>"application/vnd.apple.mpegurl"
+        ".cmfa"=> "audio/mp4", ".cmfv"|".m4s"|".mp4"=>"video/mp4"
+        ".aac"=>"audio/aac", ".ts"=>"video/mp2t", _=>"application/octet-stream"
+    }
+}
+
+priv struct MediaChunk {
+    data:Vec<u8>
+    range:str=""
+    mime:str=""
+    manifest:bool=false
+}
+priv service Fragments {
+    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure}
+}
+
+priv fn obtain(mut t:delivery.Routes,q:delivery.Read) -> MediaChunk needs {Fragments} fails {browse.Failure} {
+    if q.index>=t.items.len() {fail .Invalid}
+    let resource=t.items[q.index].clone()
+    let chunk=Fragments.fetch(resource,q.range)?
+    if delivery.playlist(resource) || chunk.manifest {
+        if chunk.range!="" {fail .Invalid}
+        let text=std.bytes.to_str(chunk.data) ?? fail .Invalid
+        let .Some(changed)=delivery.rewrite(mut t,resource,text) else {fail .Invalid}
+        return MediaChunk {data:std.bytes.of_str(changed),mime:mime_of(".m3u8"),manifest:true}
+    }
+    if chunk.mime=="" {chunk.mime=mime_of(resource.extension)}
+    if chunk.range!="" && (q.range=="" || !delivery.content_range(chunk.range,chunk.data.len())) {fail .Invalid}
+    move chunk
+}
+
+priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes) needs {Win,StreamNet,Fragments} fails {browse.Failure} {
+    let peer:[u32;4]=[0;4]
+    let size:[i32;1]=[16]
+    let conn=StreamNet.accept(fd,mut peer,mut size)
+    if conn==BAD_HANDLE {return}
+    defer {let _=StreamNet.close(conn)}
+    if peer[1]!=LOCALHOST || size[0]!=16 || cancelled(cancel) {return}
+    if StreamNet.option(conn,65535,0x1006,[1500],4)!=0 ||
+       StreamNet.option(conn,65535,0x1005,[3000],4)!=0 {return}
+    let .Some(header)=receive_header(conn) else {return}
+    let .Some(q)=delivery.authorize(t,header) else {reject_read(conn,cancel,"404 Not Found");return}
+    let result=try obtain(mut t,q)
+    let .Ok(chunk)=result else {
+        let status=if result is .Err(.Refused) {"403 Forbidden"} else {"502 Bad Gateway"}
+        reject_read(conn,cancel,status)
+        if result is .Err(.Refused) {fail .Refused}
+        return
+    }
+    let status=if chunk.range!="" {"206 Partial Content"} else {"200 OK"}
+    let ranges=if chunk.manifest {""} else if chunk.range=="" {"Accept-Ranges: bytes\r\n"} else {
+        "Accept-Ranges: bytes\r\nContent-Range: ${chunk.range}\r\n"
+    }
+    let head="HTTP/1.1 $status\r\nContent-Type: ${chunk.mime}\r\nContent-Length: ${chunk.data.len()}\r\n${ranges}Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+    if transmit(conn,head,cancel) && !q.head {let _=transmit(conn,chunk.data,cancel)}
+}

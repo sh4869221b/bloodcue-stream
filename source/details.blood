@@ -1,0 +1,83 @@
+namespace player
+
+priv fn details_area(s:Screen) -> Rect {
+    let w=minf(s.width-24.0,600.0)
+    let h=minf(s.height-24.0,590.0)
+    rect((s.width-w)/2.0,(s.height-h)/2.0,w,h)
+}
+priv fn detail_capacity(r:Rect) -> u64 {maxf(1.0,(r.h-128.0)/29.0).to_u64()}
+priv fn draw_confirmation(mut s:Screen,m:Model) needs {Com,std.Unsafe} {
+    let .Some(c)=m.collection.detail else {return}
+    let t=s.palette
+    let r=details_area(s)
+    let body=inset(r,16.0)
+    let p=s.paint
+    s.hits.clear()
+    let stage=rect(0.0,0.0,s.width,s.height)
+    if t.opaque {box(p,stage,t.bg)} else {shade(p,stage,0.0,0x030509,0.7)}
+    hit(mut s,DIMMER,stage,"閉じる",false)
+    pill(p,r,13.0,t.bar)
+    hit(mut s,907,r,"",false)
+    outline(p,r,12.0,1.0,t.line)
+    let title=if c.masked {"表示制限のある動画"} else {c.title.clone()}
+    fit_label(mut s,rect(body.x,body.y,body.w,30.0),title,17.0,t.text,true)
+    let rows=detail_rows(c,m.collection.page,body.w)
+    let cap=detail_capacity(r)
+    let top=std.num.min(m.collection.scroll,last_top(rows.len(),cap))
+    let end=std.num.min(top+cap,rows.len())
+    for i in top..end {
+        let a=rect(body.x,r.y+54.0+(i-top).to_f32()*29.0,body.w-5.0,28.0)
+        let row=rows[i]
+        if row.id==0 {fit_label(mut s,inset(a,3.0),row.text,13.0,t.text,false)}
+        else {
+            let fg=control(mut s,row.id,a,row.text,false)
+            fit_label(mut s,rect(a.x+6.0,a.y,a.w-11.0,a.h),row.text,13.0,if t.contrast {fg} else {t.accent},false)
+        }
+    }
+    if rows.len()>cap {
+        let h=cap.to_f32()*29.0
+        let size=maxf(14.0,h*cap.to_f32()/rows.len().to_f32())
+        let y=r.y+54.0+(h-size)*top.to_f32()/(rows.len()-cap).to_f32()
+        pill(p,rect(right(body)-2.0,y,4.0,size),2.0,t.muted)
+    }
+    let y=bottom(body)-36.0
+    let copied=m.notice=="外部URLをコピーしました" || m.notice=="コピーできません"
+    let foot=if copied {m.notice.clone()} else {"${end} / ${rows.len()}"}
+    fit_label(mut s,rect(body.x,y,body.w-196.0,36.0),foot,12.0,t.muted,false)
+    button(mut s,CANCEL,rect(right(body)-190.0,y,87.0,36.0),"閉じる",false)
+    if c.playable && !c.masked {primary(mut s,ACCEPT,rect(right(body)-98.0,y,98.0,36.0),"再生")}
+}
+priv fn scroll_info(mut app:App,up:bool,step:u64) {
+    let .Some(c)=app.m.collection.detail else {return}
+    let r=details_area(app.s)
+    let count=detail_rows(c,app.m.collection.page,r.w-32.0).len()
+    let max=last_top(count,detail_capacity(r))
+    app.m.collection.scroll=move_by(std.num.min(max,app.m.collection.scroll),step,max,!up)
+    app.s.dirty=true
+}
+priv fn modal_wheel(mut app:App,up:bool) {scroll_info(mut app,up,3)}
+priv fn modal_key(mut app:App,stroke:KeyStroke) needs {Win,Callbacks,Com,std.Unsafe} {
+    let KeyStroke {key,repeat,shift,..}=stroke
+    if key==27 {modal_action(mut app,CANCEL)}
+    else if key==9 {player_tab(mut app,shift)}
+    else if (key==13 || key==32) && !repeat {modal_action(mut app,app.s.focus)}
+    else if key==38 || key==40 {scroll_info(mut app,key==38,1)}
+    else if key>=33 && key<=36 {scroll_info(mut app,key==33 || key==36,if key>=35 {10000u64} else {detail_capacity(details_area(app.s))})}
+}
+priv fn modal_action(mut app:App,id:u64) needs {Win,Callbacks,Com,std.Unsafe} {
+    if id!=CANCEL && id!=DIMMER && id!=ACCEPT && id!=CATALOG_OWNER && id!=CATALOG_LISTS &&
+        id!=CATALOG_SERIES && !(id>=CATALOG_TAGS && id<CATALOG_LINKS+100) {return}
+    let .Some(c)=std.mem.replace(mut app.m.collection.detail,.None) else {return}
+    focus_player(mut app,LIBRARY)
+    if id==CANCEL || id==DIMMER {return}
+    if id>=CATALOG_LINKS && id<CATALOG_LINKS+app.m.collection.page.links.len() {
+        if copy_target(c,app.m.collection.page,id) is .Some(text) {
+            let ok=copy_visible_info(app.s.hwnd,text)
+            tell(mut app.m,if ok {"外部URLをコピーしました"} else {"コピーできません"},!ok)
+            app.m.collection.detail=.Some(move c)
+            focus_player(mut app,id)
+        } else if linked_route(c,app.m.collection.page,id) is .Some(target) {
+            open_overview_link(mut app,target)
+        }
+    } else {activate_card(mut app,c,id)}
+}

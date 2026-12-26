@@ -1,0 +1,87 @@
+namespace player
+
+/// Test-only fragment service. Both the loopback HTTP readers and the
+/// Media Foundation smoke test pass through the production Winsock worker.
+priv fn fixture_name(path:str) -> Option<str> {
+    if path=="/fixture/index.m3u8" {return .Some("index.m3u8")}
+    for name in ["init.mp4","audio.m3u8","video.m3u8","a-init.cmfa","v-init.cmfv"] {
+        if path=="/fixture/$name" {return .Some(name.clone())}
+    }
+    for i in 0..9 {
+        for name in ["a$i.cmfa","v$i.cmfv"] {
+            if path=="/fixture/$name" {return .Some(name.clone())}
+        }
+    }
+    for i in 0..8 {
+        let name="part$i.m4s"
+        if path=="/fixture/$name" {return .Some(name)}
+    }
+    .None
+}
+priv fn fixture_range(bytes:[u8],range:str) -> MediaChunk fails {browse.Failure} {
+    let n=bytes.len()
+    if n==0 {fail .Invalid}
+    if range=="" {return MediaChunk {data:bytes.to_vec()}}
+    if !delivery.valid_range(range) {fail .Invalid}
+    let ends=range[6..range.len()].clone().split("-")
+    let lo=if ends[0]=="" {n-std.num.min(n,std.text.parse_u64(ends[1]) ?? fail .Invalid)}
+        else {std.text.parse_u64(ends[0]) ?? fail .Invalid}
+    let hi=if ends[1]=="" || ends[0]=="" {n-1} else {std.num.min(n-1,std.text.parse_u64(ends[1]) ?? fail .Invalid)}
+    if lo>=n || lo>hi {fail .Invalid}
+    MediaChunk {data:bytes[lo..hi+1].to_vec(),range:"bytes $lo-$hi/$n"}
+}
+
+priv layer Fragments.Fixture(directory:str): Fragments needs {Win} {
+    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
+        let .Some(name)=fixture_name(resource.path) else {fail .Invalid}
+        let data=read_bytes(join_path(directory,name),4194304,.Local) ?? fail .Invalid
+        fixture_range(data,range)?
+    }
+}
+
+@c_fn("bc_demo_relay")
+pub fn serve_demo(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win,StreamNet} {
+        let directory=std.bytes.to_str(input_copy(block)) ?? return 1u32
+        let root=delivery.initial("https://delivery.domand.nicovideo.jp/fixture/index.m3u8") ?? return 2u32
+        provide {Fragments.Fixture(directory)} {
+            if (try serve_stream(block,root,0)) is .Err(e) {
+                publish_relay(block,.Failed(e))
+                return 3u32
+            }
+        }
+        0u32
+    }}
+}
+priv fn demo_relay(q:Launch) -> Job needs {Win,Callbacks,std.Unsafe} {
+    let dir=join_path(parent_dir(q.profile),"mock-hls")
+    submit(Callbacks.demo_relay_fn().raw(),dir)
+}
+
+priv fn probe_relay(q:Launch) -> u8 needs {Win,Callbacks,std.Unsafe} {
+    let job=demo_relay(q)
+    if job.thread==0 {return 5u8}
+    defer {let _=collect(mut job,.Discard)}
+    let start=Win.ticks()
+    let ready=false
+    while Win.ticks()-start<65000 {
+        if !ready {
+            if relay_state(job) is .Some(s) {
+                let .Ready(url)=s else {return 6u8}
+                if !atomic_write(join_path(q.profile,"relay.txt"),url,.Create) {return 7u8}
+                log("relay=ready")
+                ready=true
+            }
+        } else {
+            if ready_job(job) {return 8u8}
+            if (try read_bytes(join_path(q.profile,"stop.txt"),4,.Profile)) is .Ok(_) {
+                cancel_worker(job)
+                if Win.wait(job.thread,6000)!=0 {return 9u8}
+                log("relay=stopped")
+                return 0u8
+            }
+        }
+        Win.sleep(30)
+    }
+    10u8
+}

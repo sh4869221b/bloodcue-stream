@@ -1,0 +1,15 @@
+bc_labels labels_fn
+bc_signed_catalog signed_catalog_fn
+bc_relay relay_fn
+WSAStartup
+WSACleanup
+WSAPoll
+socket
+setsockopt
+bind
+getsockname
+listen
+accept
+send
+recv
+closesocket

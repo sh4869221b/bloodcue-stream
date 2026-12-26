@@ -1,0 +1,51 @@
+namespace player
+
+priv const RECONNECT:u64=4034
+priv const CHOOSE_QUALITY:u64=4030
+priv const SOURCE_OPTION_HEIGHT:f32=96.0
+priv const QUALITIES:[delivery.Quality;3]=[.Auto,.Economy,.Highest]
+
+priv fn draw_source_options(mut s:Screen,m:Model,y:f32) needs {Com,std.Unsafe} {
+    let p=m.collection.prefs
+    option_title(mut s,y,"配信画質")
+    if renewable(m) {button(mut s,RECONNECT,rect(s.width-172.0,y,150.0,27.0),"配信に再接続",false)}
+    option_hint(mut s,y+67.0,"視聴中は現在位置を引き継ぎ、切り替えに成功した画質だけを保存します")
+    let i=match p.quality {.Auto=>0u64,.Economy=>1u64,.Highest=>2u64}
+    choice_bar(mut s,y+31.0,[delivery.name(.Auto),delivery.name(.Economy),delivery.name(.Highest)],CHOOSE_QUALITY,i)
+}
+priv fn choose_source_option(mut app:App,id:u64) -> Option<str> needs {Win} {
+    if id==RECONNECT {
+        let choice=app.m.collection.prefs.quality
+        let ok=replace_delivery(mut app,choice,true)
+        return .Some(if ok {"配信を再接続しています…"} else {"再生中または一時停止中に再接続できます"})
+    }
+    if id<CHOOSE_QUALITY || id>=CHOOSE_QUALITY+QUALITIES.len() {return .None}
+    let choice=QUALITIES[id-CHOOSE_QUALITY]
+    if app.m.pending!="" || app.start_pending {return .Some("動画の準備が終わってから変更できます")}
+    if app.m.collection.prefs.quality==choice {return .Some("選択中の画質です")}
+    if app.m.watch_id=="" || app.m.demo || app.p.t.state==.Ended {
+        let _=change_source_option(mut app.m,id)
+        return .Some("次に開く配信から適用します")
+    }
+    if !replace_delivery(mut app,choice,false) {return .Some("配信を確認できません")}
+    .Some("映像と音声の準備ができるまで元の画質を維持します")
+}
+
+priv fn change_source_option(mut m:Model,id:u64) -> bool {
+    if id>=CHOOSE_QUALITY && id<CHOOSE_QUALITY+QUALITIES.len() {
+        m.collection.prefs.quality=QUALITIES[id-CHOOSE_QUALITY]
+    } else {return false}
+    true
+}
+
+test "native quality choices persist and reject invalid resume input" {
+    let m=Model {}
+    for i in 0..3 {
+        assert change_source_option(mut m,CHOOSE_QUALITY+i)
+        assert m.collection.prefs.quality==QUALITIES[i]
+    }
+    assert !change_source_option(mut m,CHOOSE_QUALITY+3)
+    m.collection.prefs.last_id="https://example.invalid/"
+    let doc=Document {raw:std.json.encode(m.collection.prefs),writable:true}
+    assert load_stream(mut doc).last_id=="" && !doc.writable
+}

@@ -1,0 +1,68 @@
+namespace delivery
+
+@derive(Copy, Eq)
+pub enum Origin { Delivery, Asset }
+pub fn hostname(o:Origin) -> str {
+    match o {.Delivery=>"delivery.domand.nicovideo.jp",.Asset=>"asset.domand.nicovideo.jp"}
+}
+@derive(Eq)
+pub struct Resource { origin:Origin, path:str, extension:str }
+pub fn playlist(r:Resource) -> bool {r.extension==".m3u8"}
+
+priv fn location(origin:Origin,path:str,root:bool) -> Option<Resource> {
+    if !token(path,16384) || !path.starts_with("/") || path.starts_with("//") ||
+       path.contains("\\") || path.contains("#") || path.contains("\"") ||
+       path.contains("<") || path.contains(">") || path.contains("{") || path.contains("}") {return .None}
+    let part=path[0..(path.find("?") ?? path.len())].clone()
+    let lower=std.text.ascii_lower_str(part)
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") ||
+       lower.contains("/../") || lower.contains("/./") || lower.ends_with("/..") || lower.ends_with("/.") {return .None}
+    let ext=part[(part.rfind(".") ?? part.len())..part.len()].clone()
+    if origin==.Asset && (root || (ext!=".cmfa" && ext!=".cmfv")) {return .None}
+    let suffix=if root || std.text.ascii_lower_str(ext)==".m3u8" {".m3u8"} else {
+        match ext {".cmfa"|".cmfv"|".mp4"|".ts"|".m4s"|".aac"|".key"=>ext, _=>".bin"}
+    }
+    .Some(Resource {origin,path:path.clone(),extension:suffix})
+}
+priv fn absolute(uri:str,root:bool) -> Option<Resource> {
+    for origin in [Origin.Delivery,.Asset] {
+        let base="https://${hostname(origin)}"
+        if uri.starts_with("$base/") {return location(origin,uri[base.len()..uri.len()].clone(),root)}
+    }
+    .None
+}
+pub fn initial(uri:str) -> Option<Resource> {absolute(uri,true)}
+
+pub fn resolve(base:Resource,uri:str) -> Option<Resource> {
+    if !token(uri,16384) || uri.starts_with("//") {return .None}
+    if uri.starts_with("https://") {return absolute(uri,false)}
+    let part=uri[0..(uri.find("?") ?? uri.len())].clone()
+    if part.contains(":") {return .None}
+    if uri.starts_with("/") {return location(base.origin,uri,false)}
+    let path=base.path[0..(base.path.find("?") ?? base.path.len())].clone()
+    if uri.starts_with("?") {return location(base.origin,"$path$uri",false)}
+    let dir=path[0..(path.rfind("/") ?? return .None)].clone()
+    let rest=uri.clone()
+    while rest.starts_with("../") || rest.starts_with("./") {
+        if rest.starts_with("../") {
+            dir=dir[0..(dir.rfind("/") ?? return .None)].clone()
+            rest=rest[3..rest.len()].clone()
+        } else {rest=rest[2..rest.len()].clone()}
+    }
+    if rest.starts_with("/") || rest=="" {return .None}
+    location(base.origin,"$dir/$rest",false)
+}
+
+/// Only the service delivery cookie can enter the native media session.
+/// Reject cookie separators, controls, and header injection. The network
+/// adapter separately verifies the Set-Cookie domain and path.
+pub fn valid_bid(value:str) -> bool {
+    if !token(value,8192) {return false}
+    for c in value.chars() {
+        if c==34 || c==44 || c==59 || c==92 {return false}
+    }
+    true
+}
+pub fn bid_header(r:Resource,bid:str) -> str {
+    if r.origin==.Delivery && valid_bid(bid) {"Cookie: domand_bid=$bid\r\n"} else {""}
+}

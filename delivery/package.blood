@@ -1,0 +1,8 @@
+Package {
+    name: "delivery"
+    caps: []
+    deps: [
+        Dep { name: "bloodcue", caps: [] }
+        Dep { name: "browse", caps: [] }
+    ]
+}

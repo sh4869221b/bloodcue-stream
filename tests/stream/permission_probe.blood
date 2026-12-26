@@ -1,0 +1,64 @@
+namespace player
+
+/// Replace the network at its last outbound boundary. All metadata,
+/// scope decisions, request headers and relay responses are produced
+/// by the same functions as the portable executable.
+priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,post:bool)
+    -> MediaReply needs {Win,StreamNet} fails {HttpFailure}
+{
+    check_request(session)?
+    if env("BLOODCUE_PROFILE_STEP")!="play" {fail .Cancelled}
+    if post {
+        if request.host!=browse.API || !extra.contains("X-Access-Right-Key: synthetic-access\r\n") || accept_range {fail .Status(403)}
+        if request.path=="/v1/watch/sm10/access-rights/hls?actionTrackId=synthetic-track" {
+            log("journey=permit-unauthorized")
+            fail .Status(401)
+        }
+        if request.path!="/v1/watch/sm9/access-rights/hls?actionTrackId=synthetic-track" {fail .Status(403)}
+        if extra.contains("Cookie: user_session=$PROBE_LOGIN\r\n") {log("journey=signed-grant")}
+        else if !extra.contains("Cookie:") {log("journey=public-grant")}
+        else {fail .Status(403)}
+        let .Some(body)=request.post else {fail .Partial}
+        if body==r#"{"outputs":[["v2","a1"]]}"# {
+            log("journey=high-refused")
+            fail .Status(403)
+        }
+        if body==r#"{"outputs":[["v1","a1"]]}"# {log("journey=economy")}
+        else if body==r#"{"outputs":[["v1","a1"],["v2","a1"]]}"# {log("journey=automatic")}
+        else {fail .Status(400)}
+        let issued=r#"{"meta":{"status":201},"data":{"contentUrl":"https://delivery.domand.nicovideo.jp/fixture/index.m3u8"}}"#
+        let .Some(url)=(delivery.granted(issued) ?? .None) else {fail .Partial}
+        let .Some(root)=delivery.initial(url) else {fail .Partial}
+        let cookie="domand_bid=fake-delivery; Path=/fixture; Domain=.nicovideo.jp; Secure; HttpOnly"
+        let .Some(bid)=delivery.set_bid(cookie,root.path) else {fail .Partial}
+        return .Issued(Permit {root,bid,scope:"/fixture"})
+    }
+    if request.post is .Some(_) || extra.contains("user_session") ||
+        extra.contains("X-Access-Right-Key") || extra.contains(PROBE_LOGIN) {fail .Status(403)}
+    if request.host==delivery.hostname(.Delivery) {
+        if !extra.starts_with("Cookie: domand_bid=fake-delivery\r\n") {fail .Status(403)}
+    } else if request.host==delivery.hostname(.Asset) {
+        if extra.contains("Cookie:") || extra.contains("fake-delivery") ||
+            (!request.path.ends_with(".cmfv") && !request.path.ends_with(".cmfa")) {fail .Status(403)}
+    } else {fail .Status(403)}
+    let .Some(name)=fixture_name(request.path) else {fail .Status(404)}
+    let range=""
+    if accept_range {
+        for line in extra.split("\r\n") {
+            if line.starts_with("Range: ") {range=line[7..line.len()].clone()}
+        }
+        if !delivery.valid_range(range) {fail .Partial}
+    }
+    let dir=env("BLOODCUE_TEST_DIR")
+    if !basename(dir).starts_with("BloodCueStreamProbe-Hls-") {fail .Cancelled}
+    if name=="index.m3u8" && normal_dir(join_path(dir,"refuse-once"),false) &&
+        atomic_write(join_path(dir,"expired-test-url"),"expired",.Create) {
+        log("journey=expired-media-url")
+        fail .Status(410)
+    }
+    let media=join_path(join_path(dir,"mock-hls"),name)
+    let bytes=read_bytes(media,4194304,.Local) ?? fail .Empty
+    let chunk=fixture_range(bytes,range) ?? fail .Partial
+    chunk.manifest=name.ends_with(".m3u8")
+    .Chunk(move chunk)
+}

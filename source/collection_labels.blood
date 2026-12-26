@@ -1,0 +1,113 @@
+namespace player
+
+/// A toolbar save refers to the requested page, even while the last good
+/// results remain visible. A row action still refers to its displayed row.
+priv fn toolbar_visit(m:Model) -> Option<browse.Visit> {
+    if m.collection.cancel {return .None}
+    if m.lib.loading {
+        if m.collection.pending is .Some(d) {return .Some(d.visit.clone())}
+        if m.collection.running is .Some(d) {return .Some(d.visit.clone())}
+        return .None
+    }
+    browse.current(m.collection.trail)
+}
+priv fn page_label(r:browse.Route) -> str {
+    let name=browse.heading(r.section)
+    if r.key=="" {name} else {"$name  ·  ${r.key}"}
+}
+priv fn ready_label(r:browse.Route,p:browse.Page) -> str {
+    let group=browse.heading(r.section)
+    if !browse.search(r.section) && p.title!="" && p.title!=group && p.title!=r.key {
+        return p.title.clone()
+    }
+    if r.section==.Videos {
+        for c in p.items {
+            if !c.masked && c.playable && c.owner==r.key && c.author!="" {
+                return "${c.author} の投稿動画"
+            }
+        }
+    }
+    page_label(r)
+}
+priv fn toolbar_pin(m:Model) -> Option<Saved> {
+    let v=toolbar_visit(m)?
+    if m.collection.demo || v.query!="" {return .None}
+    let label=if m.lib.loading {page_label(v.route)} else {ready_label(v.route,m.collection.page)}
+    .Some(make_pin(.Service(v.route.clone()),label))
+}
+
+/// Update only an automatically generated placeholder. Keep the pin at
+/// its original index, and match sort, page and start time as well as ID.
+/// A private list name is never copied to disk by a background completion.
+priv fn pin_label(items:[Saved],v:browse.Visit,p:browse.Page) -> Option<Saved> {
+    if v.query!="" || browse.private_page(v.route.section) || browse.search(v.route.section) {return .None}
+    let loc=Locator.Service(v.route.clone())
+    let i=saved_index(items,loc)?
+    let label=make_pin(loc,page_label(v.route))
+    if items[i].title!=label.title || !same_locator(items[i].locator,loc) {return .None}
+    let next=make_pin(loc,ready_label(v.route,p))
+    if label.title==next.title {.None} else {.Some(move next)}
+}
+priv fn complete_pin(mut app:App,v:browse.Visit) needs {Win} {
+    if app.m.collection.demo || !app.shelf.store.writable {return}
+    let .Some(item)=pin_label(app.shelf.data.pins,v,app.m.collection.page) else {return}
+    let .Some(i)=saved_index(app.shelf.data.pins,item.locator) else {return}
+    let next=app.shelf.data.clone()
+    next.pins[i]=move item
+    if !publish_shelf(mut app.shelf,move next,true) {tell(mut app.m,LIBRARY_ERROR,true)}
+    refresh_dialogs(mut app)
+}
+
+priv fn empty_result(v:browse.Visit,p:browse.Page) -> str {
+    if v.query!="" {return "題名に一致なし。「絞り込み解除」で全件表示"}
+    if p.unavailable>0 {return "このページの ${p.unavailable} 件は表示できません"}
+    if v.route.page>0 {return "このページは空です。前のページへ戻れます"}
+    let key=v.route.key
+    match v.route.section {
+        .Videos=>"ユーザー $key の公開動画はありません"
+        .Lists=>"ユーザー $key の公開リストはありません"
+        .SeriesIndex=>"ユーザー $key の公開シリーズはありません"
+        .MyLists=>"自分のマイリストはありません"
+        .Mine=>"このマイリストに動画はありません"
+        .List=>"リスト $key に表示できる動画はありません"
+        .Series=>"シリーズ $key に表示できる動画はありません"
+        .Tag=>"完全一致するタグがありません。語句検索も試せます"
+        .Search=>"検索結果はありません。別の語句で検索できます"
+        _=>"表示できる項目はありません"
+    }
+}
+
+test "a pending pin follows only the exact requested destination until a useful name arrives" {
+    let m=Model {}
+    let r=browse.Route {section:.Watch,key:"sm12",start:7}
+    let other=browse.Route {section:.Watch,key:"sm11"}
+    assert browse.arrive(mut m.collection.trail,browse.destination(other))
+    m.collection.page.title="前のタイトル"
+    m.lib.loading=true
+    m.collection.pending=.Some(browse.destination(r))
+    let .Some(pin)=toolbar_pin(m) else {assert false;return}
+    assert pin.title==page_label(r) && same_locator(pin.locator,.Service(r.clone()))
+    let data=[pin.clone()]
+    let page=browse.Page {title:"取得したタイトル"}
+    let v=browse.Visit {route:r.clone()}
+    assert pin_label(data,v,page) is .Some(updated) && updated.title==page.title
+    assert pin_label(data,v,browse.Page {title:r.key.clone()}) is .None
+    v.route.start=0
+    assert pin_label(data,v,page) is .None
+    v.route=r.clone()
+    data[0].title="既にあるタイトル"
+    assert pin_label(data,v,page) is .None
+    m.collection.cancel=true
+    assert toolbar_pin(m) is .None
+}
+test "empty catalog text distinguishes scope, narrowing, hidden rows and later pages" {
+    let v=browse.Visit {route:browse.Route {section:.Videos,key:"1234"}}
+    let p=browse.Page {}
+    assert empty_result(v,p).contains("1234")
+    v.route.page=2
+    assert empty_result(v,p).contains("前のページ")
+    p.unavailable=3
+    assert empty_result(v,p).contains("3 件")
+    v.query="合成"
+    assert empty_result(v,p).contains("絞り込み解除")
+}

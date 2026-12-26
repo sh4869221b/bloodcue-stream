@@ -1,0 +1,136 @@
+namespace player
+
+priv struct PendingWatch {
+    generation:u64
+    id:str
+    title:str
+    offset:u64
+    quality:delivery.Quality
+    renewed:bool=false
+    refresh:bool=false
+}
+priv struct Staging {
+    generation:u64=0
+    job:Job=Job {}
+    login:Option<u64>=.None
+}
+priv fn drop_stage(mut app:App) needs {Win,Com,std.Unsafe} {
+    retire(mut app.sources.stale,mut app.sources.stage.job)
+    app.sources.stage=Staging {}
+}
+
+priv fn queue_watch(mut app:App,id:str,title:str,offset:u64) needs {Win} {
+    if app.m.config.offline {tell(mut app.m,browse.problem(.Offline),true);return}
+    if !browse.watch_id(id) || id==browse.DEMO_ID || app.m.collection.demo || app.m.config.clear_login {
+        tell(mut app.m,browse.problem(.Refused),true)
+        return
+    }
+    cancel_open(mut app)
+    app.sources.wanted=.None
+    app.m.software_retry=false
+    app.m.pending=watch_address(id)
+    app.m.diagnostics=Diagnosis {route:.Stream,stage:.Waiting,phase:.Authorize,since:Win.ticks()}
+    app.sources.wanted=.Some(PendingWatch {generation:app.m.generation,id:id.clone(),title:title.clone(),
+        offset,quality:app.m.collection.prefs.quality})
+    app.m.notice=""
+    app.m.problem=false
+    app.s.dirty=true
+}
+priv fn play_watch(mut app:App,c:browse.Card) needs {Win} {
+    queue_watch(mut app,c.route.key,c.title,c.route.start*bloodcue.SECOND)
+}
+priv fn open_service_item(mut app:App,route:browse.Route,title:str,offset:u64) needs {Win} {
+    if route.section==.Watch {
+        queue_watch(mut app,route.key,title,if offset!=0 {offset} else {route.start*bloodcue.SECOND})
+    } else {visit(mut app,route)}
+}
+
+priv fn watch_failed(mut app:App,reason:str) needs {Win,Com,std.Unsafe} {
+    app.sources.wanted=.None
+    drop_stage(mut app)
+    app.m.pending=""
+    mark_open(mut app.m,.Failed(.Decoder))
+    tell(mut app.m,reason,true)
+    app.s.dirty=true
+}
+priv fn service_watch(mut app:App,stop:bool) needs {Win,Callbacks,Com,std.Unsafe} {
+    let changed=!holds_login(app.account,app.sources.live_login)
+    if (stop || changed) && app.m.watch_id!="" {
+        cancel_worker(app.sources.live)
+        close_media(mut app)
+        if changed && !stop {tell(mut app.m,"ログインを確認してください。公開動画は未ログインでも開けます",true)}
+        else {tell(mut app.m,"配信の通信を終了しました",false)}
+    }
+    if app.m.watch_id=="" {
+        if app.sources.live.thread!=0 {retire(mut app.sources.stale,mut app.sources.live)}
+        app.sources.live_login=.None
+        app.sources.renew_after=0
+    }
+    if (stop || !holds_login(app.account,app.sources.stage.login)) &&
+        app.m.diagnostics.route==.Stream && app.m.pending!="" {cancel_open(mut app)}
+    if app.sources.stage.generation!=0 && app.sources.stage.generation!=app.m.generation {
+        drop_stage(mut app)
+    }
+    if !stop && !app.m.demo && app.sources.wanted is .None {notice_expired_stream(mut app)}
+    let .Some(ticket)=app.sources.wanted.clone() else {return}
+    if !stop && ticket.generation==app.m.generation && !app.m.pending_demo && app.m.pending!="" &&
+        delivery_rejected(app.sources.stage.job.notice) {
+        retry_relay(mut app,ticket)
+        return
+    }
+    if app.m.generation==ticket.generation && app.m.pending=="" &&
+       app.m.watch_id==ticket.id && app.m.diagnostics.route==.Stream &&
+       app.m.diagnostics.stage is .Ready(_) && app.sources.stage.generation==ticket.generation {
+        retire(mut app.sources.stale,mut app.sources.live)
+        app.sources.live=std.mem.replace(mut app.sources.stage.job,Job {})
+        app.sources.live_login=app.sources.stage.login
+        app.sources.notified=false
+        app.sources.renew_after=if ticket.renewed {Win.ticks()+30000} else {0u64}
+        if ticket.refresh && ticket.quality==app.m.collection.prefs.quality {
+            tell(mut app.m,"配信を再接続しました",false)
+        } else if ticket.refresh {
+            app.m.collection.prefs.quality=ticket.quality
+            tell(mut app.m,"配信画質を変更しました   ${delivery.name(ticket.quality)}",false)
+            mark_dirty(mut app)
+        }
+        app.sources.wanted=.None
+        drop_stage(mut app)
+        return
+    }
+    if stop || ticket.generation!=app.m.generation || app.m.pending!=watch_address(ticket.id) {
+        app.sources.wanted=.None
+        drop_stage(mut app)
+        return
+    }
+    if app.sources.stage.job.thread==0 {
+        if app.sources.stale.len()>=3 {return}
+        app.sources.stage.generation=ticket.generation
+        if app.request is .Account(_) || loading_account(app.account) {return}
+        app.sources.stage.login=issued_login(app.account)
+        let notice=Win.create_event(0,1,0,0)
+        if notice==0 {watch_failed(mut app,"配信準備の通知を作成できません");return}
+        let q=PlayQuery {id:ticket.id.clone(),quality:ticket.quality,login:app.account.current.clone(),notice}
+        app.sources.stage.job=submit(Callbacks.relay_fn().raw(),std.json.encode(q))
+        if app.sources.stage.job.thread==0 {
+            let _=Win.shut(notice)
+            watch_failed(mut app,"配信の準備を開始できません")
+        } else {app.sources.stage.job.notice=notice}
+        return
+    }
+    if app.connection is .Some(_) {return}
+    let .Some(state)=relay_state(app.sources.stage.job) else {return}
+    match state {
+        .Failed(e) => {
+            if e==.Login && app.sources.stage.login is .Some(_) &&
+                holds_login(app.account,app.sources.stage.login) {expired_login(mut app)}
+            watch_failed(mut app,browse.problem(e))
+        }
+        .Ready(url) => {
+            if !own_source(url) {watch_failed(mut app,browse.problem(.Invalid));return}
+            app.m.diagnostics.phase=.Picture
+            app.s.dirty=true
+            app.connection=.Some(NetworkInput {generation:ticket.generation,url,id:ticket.id,title:ticket.title,refresh:ticket.refresh,login:app.sources.stage.login,notice:app.sources.stage.job.notice})
+            app.restart_at=ticket.offset
+        }
+    }
+}

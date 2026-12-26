@@ -1,0 +1,41 @@
+namespace player
+
+/// The only outbound media transport. The separate diagnostic binary
+/// supplies a deterministic signed fixture in place of this function.
+priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,post:bool)
+    -> MediaReply needs {Win,StreamNet} fails {HttpFailure}
+{
+    let conn=Win.connect(session.handle,wide(request.host),443,0)
+    if conn==0 {fail native_http_failure(.Connect)}
+    defer {let _=Win.close(conn)}
+    let req=Win.request(conn,wide(if post {"POST"} else {"GET"}),wide(request.path),0,0,0,0x00800000)
+    if req==0 {fail native_http_failure(.Request)}
+    defer {let _=Win.close(req)}
+    if Win.option(req,63,[7],4)==0 {fail native_http_failure(.Option)}
+    let payload=if request.post is .Some(data) {std.bytes.of_str(data)} else {Vec.new<u8>()}
+    let size=payload.len().to_u32()
+    payload.push(0)
+    if Win.send(req,wide("$REQUEST_HEADERS$extra"),0xffffffff,payload,size,size,0)==0 {fail native_http_failure(.Send)}
+    check_request(session)?
+    if Win.receive(req,0)==0 {fail native_http_failure(.Receive)}
+    let value:[u32;1]=[0]
+    let n:[u32;1]=[4]
+    if Win.headers(req,0x20000013,0,mut value,mut n,0)==0 {fail native_http_failure(.Headers)}
+    let status=value[0]
+    if status!=200 && !(post && status==201) && !(accept_range && status==206) {fail .Status(status)}
+    let range=single_header(req,53)
+    if (status==206)!=(range!="") {fail .Partial}
+    n[0]=4
+    let length:Option<u64>=if Win.headers(req,0x20000005,0,mut value,mut n,0)!=0 {
+        check_length(value[0].to_u64(),request.limit)?
+        Option.Some(value[0].to_u64())
+    } else {absent_header(.Length,Win.last_error())?;.None}
+    let body=read_content(session,req,request,length)?
+    if post {
+        let .Some(grant)=read_permit(req,body) else {fail .Status(403)}
+        return .Issued(move grant)
+    }
+    let mime=resource_mime(single_header(req,1))
+    let manifest=mime==mime_of(".m3u8")
+    .Chunk(MediaChunk {data:move body,range,mime,manifest})
+}
