@@ -8,6 +8,7 @@ priv struct Window { index:u64,data:Vec<u8> }
 priv struct Transfer { peer:u64,position:u64,end:u64 }
 priv struct MovieRelay {
     layout:delivery.Movie=delivery.Movie {}
+    clocks:Vec<delivery.TrackClock>=[]
     cache:Vec<Window>=[]
     clients:Vec<Transfer>=[]
 }
@@ -41,7 +42,7 @@ priv fn load_movie(mut t:delivery.Routes) -> delivery.Movie needs {Fragments} fa
     delivery.movie(video,audio,init,separate,choice.bandwidth) ?? fail .Unavailable
 }
 
-priv fn load_window(t:delivery.Routes,m:delivery.Movie,index:u64) -> Window needs {Fragments} fails {browse.Failure} {
+priv fn load_window(t:delivery.Routes,m:delivery.Movie,index:u64,mut clocks:Vec<delivery.TrackClock>) -> Window needs {Fragments} fails {browse.Failure} {
     if index>=m.groups.len() {fail .Invalid}
     let group=m.groups[index]
     let data:Vec<u8>=[]
@@ -57,6 +58,12 @@ priv fn load_window(t:delivery.Routes,m:delivery.Movie,index:u64) -> Window need
             !delivery.append_fragment(mut data,audio,m.audio_id,2,(index+j+1)*512+1) {fail .Invalid}
     }
     if data.len()+8>group.size {fail .Invalid}
+    if clocks.len()==0 {
+        if index!=0 {fail .Invalid}
+        clocks=m.clocks.clone()
+        if !delivery.identify_origin(mut clocks,data) {fail .Invalid}
+    }
+    if !delivery.map_origin(clocks,mut data) {fail .Invalid}
     data.push_bytes(delivery.free_box(group.size-data.len()) ?? fail .Invalid)
     Window {index,data:move data}
 }
@@ -67,7 +74,7 @@ priv fn window_index(t:delivery.Routes,mut relay:MovieRelay,index:u64) -> u64 ne
     let i=0u64
     while i<relay.cache.len() && relay.cache[i].index!=index {i+=1}
     if i==relay.cache.len() {
-        let fresh=load_window(t,relay.layout,index)?
+        let fresh=load_window(t,relay.layout,index,mut relay.clocks)?
         let bound=std.num.max(1u64,std.num.min(4u64,67108864u64/relay.layout.max_slot))
         if i<bound {relay.cache.push(move fresh)}
         else {i-=1;relay.cache[i]=move fresh}
@@ -79,7 +86,16 @@ priv fn window_index(t:delivery.Routes,mut relay:MovieRelay,index:u64) -> u64 ne
 priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay,q:delivery.Read) -> bool
     needs {Win,StreamNet,Fragments} fails {browse.Failure}
 {
-    if relay.layout.size==0 {relay.layout=load_movie(mut t)?}
+    if relay.layout.size==0 {
+        // Resolve and retain group zero before publishing any byte ranges.
+        // A failure leaves no partially initialized layout for the next GET.
+        let layout=load_movie(mut t)?
+        let clocks:Vec<delivery.TrackClock>=[]
+        let first=load_window(t,layout,0,mut clocks)?
+        relay.clocks=move clocks
+        relay.cache.push(move first)
+        relay.layout=move layout
+    }
     let size=relay.layout.size
     let .Some(span)=delivery.movie_range(q.range,size) else {
         let _=transmit(conn,"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",cancel)
