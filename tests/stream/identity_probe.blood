@@ -1,0 +1,49 @@
+namespace player
+
+/// Exercise the production WinHTTP body reader against a synthetic
+/// loopback server. No account, permit, arbitrary host or request header.
+priv fn fixture_response(session:HttpSession,port:u16,path:str) -> Vec<u8> needs {Win} fails {HttpFailure} {
+    let conn=Win.connect(session.handle,wide("127.0.0.1"),port,0)
+    if conn==0 {fail .Partial}
+    defer {let _=Win.close(conn)}
+    let req=Win.request(conn,wide("GET"),wide(path),0,0,0,0)
+    if req==0 {fail .Partial}
+    defer {let _=Win.close(req)}
+    if Win.option(req,63,[7],4)==0 || Win.send(req,wide(""),0,[0],0,0,0)==0 ||
+        Win.receive(req,0)==0 {fail .Partial}
+    read_identity(session,req)?
+}
+
+priv fn probe_identity(port_text:str) -> u8 needs {Win} {
+    let port=std.text.parse_u64(port_text) ?? return 2u8
+    if port<1024 || port>65535 {return 2u8}
+    let cancel=Win.create_event(0,1,0,0)
+    if cancel==0 {return 3u8}
+    defer {let _=Win.shut(cancel)}
+    let handle=Win.open(wide("BloodCue synthetic HLS"),1,0,0,0)
+    if handle==0 {return 4u8}
+    let session=HttpSession {handle,cancel,start:Win.ticks()}
+    defer {close_http(move session)}
+    if Win.timeouts(handle,2000,2000,4000,4000)==0 {return 5u8}
+    for path in ["/exact","/chunked"] {
+        let bytes=fixture_response(session,port.to_u16(),path) ?? return 6u8
+        if bytes.len()!=16 {return 7u8}
+        for i in 0..16u64 {if bytes[i]!=i.to_u8() {return 8u8}}
+    }
+    log("identity=exact")
+    for path in ["/short","/long","/overflow","/early","/partial","/redirect"] {
+        if (try fixture_response(session,port.to_u16(),path)) is .Ok(_) {return 9u8}
+    }
+    log("identity=invalid-rejected")
+    for path in ["/401","/403","/410"] {
+        let .Err(problem)=try fixture_response(session,port.to_u16(),path) else {return 10u8}
+        if fragment_problem(problem)!=.Refused {return 11u8}
+    }
+    log("identity=delivery-rejected")
+    let _=Win.signal(cancel)
+    if (try fixture_response(session,port.to_u16(),"/cancel")) is .Err(.Cancelled) {
+        log("identity=cancelled")
+        return 0u8
+    }
+    12u8
+}

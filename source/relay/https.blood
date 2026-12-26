@@ -8,6 +8,8 @@ priv enum MediaRequest {
     Grant {access:delivery.Access,id:str,login:Option<ProtectedLogin>}
     Fragment {resource:delivery.Resource,range:str,bid:str}
 }
+@derive(Copy, Eq)
+priv enum MediaOperation { Grant, Media, Identity }
 priv enum MediaReply { Issued(Permit),Chunk(MediaChunk) }
 
 priv fn media_header(req:u64,kind:u32,mut index:[u32;1]) -> str needs {StreamNet} {
@@ -55,10 +57,10 @@ priv fn media_response(session:HttpSession,query:MediaRequest) -> MediaReply
     check_request(session)?
     let extra=""
     let accept_range=false
-    let post=false
+    let operation=MediaOperation.Media
     let request=match query {
         .Grant {access,id,login} => {
-            post=true
+            operation=.Grant
             extra="Content-Type: application/json\r\nX-Access-Right-Key: ${access.right}\r\nX-Request-With: https://www.nicovideo.jp\r\n"
             let req=HttpsRequest {host:browse.API,path:access.path.clone(),post:.Some(access.body.clone()),limit:262144}
             if login is .Some(proof) {extra.push(session_line(req,.Grant {id:id.clone()},proof)?)}
@@ -66,15 +68,20 @@ priv fn media_response(session:HttpSession,query:MediaRequest) -> MediaReply
         }
         .Fragment {resource,range,bid} => {
             extra=delivery.bid_header(resource,bid)
-            if range!="" && !delivery.playlist(resource) && delivery.valid_range(range) {
+            if resource.key_only {
+                // A media grant is the only credential allowed on this origin.
+                // Do not fall back to an unauthenticated or ranged key read.
+                if resource.origin!=.Delivery || range!="" || extra=="" {fail .Partial}
+                operation=.Identity
+            } else if range!="" && !delivery.playlist(resource) && delivery.valid_range(range) {
                 extra="${extra}Range: $range\r\n"
                 accept_range=true
             }
             HttpsRequest {host:delivery.hostname(resource.origin),path:resource.path.clone(),
-                content:.Binary,limit:if delivery.playlist(resource) {4194304u64} else {67108864u64}}
+                content:.Binary,limit:if resource.key_only {16u64} else if delivery.playlist(resource) {4194304u64} else {67108864u64}}
         }
     }
-    send_media(session,request,extra,accept_range,post)?
+    send_media(session,request,extra,accept_range,operation)?
 }
 
 /// A watch signed with an account is distinct from the subsequent
@@ -136,7 +143,7 @@ test "HLS response headers cannot expand cookie scope or inject downstream heade
     assert resource_mime("video/mp4\r\nFake: header")=="" && resource_mime("text/html")==""
 }
 
-priv fn stream_worker(block:u64) needs {Win,StreamNet,std.Unsafe} fails {browse.Failure} {
+priv fn stream_worker(block:u64) needs {Win,StreamNet,Cng,std.Unsafe} fails {browse.Failure} {
     let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
     let q=std.json.decode_bytes<PlayQuery>(input_copy(block)) ?? fail .Invalid
     if !browse.watch_id(q.id) || cancelled(cancel) {fail .Cancelled}
@@ -152,4 +159,25 @@ test "only the signed watch 401 is login evidence, never a permit or CDN status"
     assert fragment_problem(.Status(410))==.Refused && fragment_problem(.Status(401))==.Refused
     assert fragment_problem(.Status(403))==.Refused && fragment_problem(.Status(429))==.Busy
     assert watch_problem(.Deadline,true)==.Network && media_problem(.Deadline)==.Network
+}
+
+/// RFC 8216 section 5.1 requires exactly sixteen binary octets. Check EOF
+/// even without a Content-Length and wipe the buffer on every error.
+priv fn read_identity(session:HttpSession,req:u64) -> Vec<u8> needs {Win} fails {HttpFailure} {
+    let expected=response_length(req,16)?
+    if expected is .Some(length) && length!=16 {fail .Truncated}
+    let bytes=Vec.filled<u8>(17,0)
+    errdefer {bytes.zeroize()}
+    let used=0u64
+    loop {
+        check_request(session)?
+        let n:[u32;1]=[0]
+        if Win.read(req,mut bytes[used..17],(17-used).to_u32(),mut n)==0 {fail native_http_failure(.Read)}
+        if n[0]==0 {break}
+        used+=n[0].to_u64()
+        if used>16 {fail .TooLarge}
+    }
+    if used!=16 {fail .Truncated}
+    bytes.truncate(16)
+    move bytes
 }

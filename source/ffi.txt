@@ -13,3 +13,7 @@ accept
 send
 recv
 closesocket
+BCryptSetProperty
+BCryptGenerateSymmetricKey
+BCryptDestroyKey
+BCryptDecrypt

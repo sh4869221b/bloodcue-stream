@@ -1,6 +1,6 @@
 namespace player
 
-/// Trigger one rejected GET through the real listener. The authority
+/// Trigger one rejected playlist HEAD through the real listener. The authority
 /// never leaves this process. Only this job's loopback port is allowed.
 priv fn refuse_playlist(job:Job,dir:str) -> bool needs {Win,std.Unsafe} {
     let .Some(.Ready(local))=relay_state(job) else {return false}
@@ -8,7 +8,9 @@ priv fn refuse_playlist(job:Job,dir:str) -> bool needs {Win,std.Unsafe} {
     let slash=local[17..local.len()].clone().find("/") ?? return false
     let port=std.text.parse_u64(local[17..17+slash].clone()) ?? return false
     if port<1 || port>65535 {return false}
-    let path=local[17+slash..local.len()].clone()
+    // own_source validated the 0.m3u8 suffix. That URL names the
+    // already indexed movie, so exercise the uncached manifest route.
+    let path=local[17+slash..local.len()].clone().replace("/0.m3u8","/index.m3u8")
     let session=Win.open(wide("BloodCue local fixture"),1,0,0,0)
     if session==0 {return false}
     defer {let _=Win.close(session)}

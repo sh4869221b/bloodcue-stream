@@ -7,6 +7,7 @@ priv struct Window { index:u64,data:Vec<u8> }
 @derive(Copy)
 priv struct Transfer { peer:u64,position:u64,end:u64 }
 priv struct MovieRelay {
+    keys:IdentityKeys=IdentityKeys {}
     layout:delivery.Movie=delivery.Movie {}
     clocks:Vec<delivery.TrackClock>=[]
     cache:Vec<Window>=[]
@@ -19,14 +20,19 @@ priv fn playlist_text(mut t:delivery.Routes,index:u64) -> str needs {Fragments} 
     std.bytes.to_str(chunk.data) ?? fail .Invalid
 }
 
-priv fn media_part(t:delivery.Routes,index:u64) -> Vec<u8> needs {Fragments} fails {browse.Failure} {
-    if index==0 || index>=t.items.len() || delivery.playlist(t.items[index]) {fail .Invalid}
+priv fn media_part(t:delivery.Routes,mut keys:IdentityKeys,index:u64,protection:delivery.Protection) -> Vec<u8>
+    needs {Fragments,Win,Cng} fails {browse.Failure}
+{
+    if index==0 || index>=t.items.len() || t.items[index].key_only || delivery.playlist(t.items[index]) {fail .Invalid}
     let chunk=Fragments.fetch(t.items[index],"")?
     if chunk.manifest || chunk.range!="" || chunk.data.len()==0 {fail .Invalid}
-    move chunk.data
+    match protection {
+        .Clear => move chunk.data
+        .Identity {slot,iv} => identity_part(t,mut keys,slot,iv,chunk.data)?
+    }
 }
 
-priv fn load_movie(mut t:delivery.Routes) -> delivery.Movie needs {Fragments} fails {browse.Failure} {
+priv fn load_movie(mut t:delivery.Routes,mut keys:IdentityKeys) -> delivery.Movie needs {Fragments,Win,Cng} fails {browse.Failure} {
     let root=playlist_text(mut t,0)?
     let .Some(choice)=delivery.variant(t,root) else {fail .Unavailable}
     let independent=delivery.independent_segments(root)
@@ -39,23 +45,23 @@ priv fn load_movie(mut t:delivery.Routes) -> delivery.Movie needs {Fragments} fa
         let .Some(sound)=delivery.rendition(t,other) else {fail .Unavailable}
         audio=move sound
     }
-    let init=media_part(t,video.init)?
-    let separate=if audio.init==0 {Vec.new<u8>()} else {media_part(t,audio.init)?}
+    let init=media_part(t,mut keys,video.init,video.init_protection)?
+    let separate=if audio.init==0 {Vec.new<u8>()} else {media_part(t,mut keys,audio.init,audio.init_protection)?}
     delivery.movie(video,audio,init,separate,choice.bandwidth) ?? fail .Unavailable
 }
 
-priv fn load_window(t:delivery.Routes,m:delivery.Movie,index:u64,mut clocks:Vec<delivery.TrackClock>) -> Window needs {Fragments} fails {browse.Failure} {
+priv fn load_window(t:delivery.Routes,m:delivery.Movie,index:u64,mut clocks:Vec<delivery.TrackClock>,mut keys:IdentityKeys) -> Window needs {Fragments,Win,Cng} fails {browse.Failure} {
     if index>=m.groups.len() {fail .Invalid}
     let group=m.groups[index]
     let data:Vec<u8>=[]
     // Up to 1024 top-level boxes give at most 512 pairs per resource.
     // Sequence numbers must increase even after a seek to an uncached group.
     let first=(index+group.first)*512+1
-    let video=media_part(t,group.video)?
+    let video=media_part(t,mut keys,group.video,group.protection)?
     let mapped=if m.audio_id==0 {0u64} else {1u64}
     if video.len()>group.size || !delivery.append_fragment(mut data,video,m.video_id,mapped,first) {fail .Invalid}
     for j in group.first..group.end {
-        let audio=media_part(t,m.audio[j].index)?
+        let audio=media_part(t,mut keys,m.audio[j].index,m.audio[j].protection)?
         if data.len()+audio.len()>group.size ||
             !delivery.append_fragment(mut data,audio,m.audio_id,2,(index+j+1)*512+1) {fail .Invalid}
     }
@@ -72,11 +78,11 @@ priv fn load_window(t:delivery.Routes,m:delivery.Movie,index:u64,mut clocks:Vec<
 
 /// Reuse recently requested groups for the independent video and PCM
 /// readers. Retain at most four entries and never grow with VOD duration.
-priv fn window_index(t:delivery.Routes,mut relay:MovieRelay,index:u64) -> u64 needs {Fragments} fails {browse.Failure} {
+priv fn window_index(t:delivery.Routes,mut relay:MovieRelay,index:u64) -> u64 needs {Fragments,Win,Cng} fails {browse.Failure} {
     let i=0u64
     while i<relay.cache.len() && relay.cache[i].index!=index {i+=1}
     if i==relay.cache.len() {
-        let fresh=load_window(t,relay.layout,index,mut relay.clocks)?
+        let fresh=load_window(t,relay.layout,index,mut relay.clocks,mut relay.keys)?
         let bound=std.num.max(1u64,std.num.min(4u64,67108864u64/relay.layout.max_slot))
         if i<bound {relay.cache.push(move fresh)}
         else {i-=1;relay.cache[i]=move fresh}
@@ -86,14 +92,15 @@ priv fn window_index(t:delivery.Routes,mut relay:MovieRelay,index:u64) -> u64 ne
 }
 
 priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay,q:delivery.Read) -> bool
-    needs {Win,StreamNet,Fragments} fails {browse.Failure}
+    needs {Win,StreamNet,Fragments,Cng} fails {browse.Failure}
 {
     if relay.layout.size==0 {
         // Resolve and retain group zero before publishing any byte ranges.
         // A failure leaves no partially initialized layout for the next GET.
-        let layout=load_movie(mut t)?
+        errdefer {close_keys(mut relay.keys)}
+        let layout=load_movie(mut t,mut relay.keys)?
         let clocks:Vec<delivery.TrackClock>=[]
-        let first=load_window(t,layout,0,mut clocks)?
+        let first=load_window(t,layout,0,mut clocks,mut relay.keys)?
         relay.clocks=move clocks
         relay.cache.push(move first)
         relay.layout=move layout
@@ -124,7 +131,7 @@ priv fn piece(peer:u64,data:[u8],offset:u64,n:u64,cancel:u64) -> u64 needs {Win,
 /// Fairly pump at most one 64 KiB piece per connection. A reader can
 /// stop consuming a long response while opening its audio or seek range.
 priv fn pump_movie(t:delivery.Routes,mut relay:MovieRelay,client:Transfer,cancel:u64) -> u64
-    needs {Win,StreamNet,Fragments} fails {browse.Failure}
+    needs {Win,StreamNet,Fragments,Cng} fails {browse.Failure}
 {
     let peer=client.peer
     let pos=client.position
@@ -152,7 +159,7 @@ priv fn close_transfers(clients:[Transfer]) needs {StreamNet} {
     for c in clients {if c.peer!=BAD_HANDLE {let _=StreamNet.close(c.peer)}}
 }
 priv fn pump_clients(t:delivery.Routes,mut relay:MovieRelay,cancel:u64,notice:u64) -> bool
-    needs {Win,StreamNet,Fragments}
+    needs {Win,StreamNet,Fragments,Cng}
 {
     let progress=false
     for i in 0..relay.clients.len() {

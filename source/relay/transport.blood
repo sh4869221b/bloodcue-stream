@@ -82,7 +82,7 @@ priv service Fragments {
 }
 
 priv fn obtain(mut t:delivery.Routes,q:delivery.Read) -> MediaChunk needs {Fragments} fails {browse.Failure} {
-    if q.index>=t.items.len() {fail .Invalid}
+    if q.index>=t.items.len() || t.items[q.index].key_only {fail .Invalid}
     let resource=t.items[q.index].clone()
     let chunk=Fragments.fetch(resource,q.range)?
     if delivery.playlist(resource) || chunk.manifest {
@@ -96,7 +96,7 @@ priv fn obtain(mut t:delivery.Routes,q:delivery.Read) -> MediaChunk needs {Fragm
     move chunk
 }
 
-priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay) needs {Win,StreamNet,Fragments} fails {browse.Failure} {
+priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay) needs {Win,StreamNet,Fragments,Cng} fails {browse.Failure} {
     let peer:[u32;4]=[0;4]
     let size:[i32;1]=[16]
     let conn=StreamNet.accept(fd,mut peer,mut size)
@@ -115,6 +115,9 @@ priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay)
         reject_read(conn,cancel,"502 Bad Gateway")
         return
     }
+    // Production readers use only the indexed movie. Raw fixture routes
+    // are compiled exclusively for the synthetic transport in the probe.
+    if !PROBE_ROUTES || (t.keyed && q.index!=0) {reject_read(conn,cancel,"404 Not Found");return}
     let result=try obtain(mut t,q)
     let .Ok(chunk)=result else {
         let status=if result is .Err(.Refused) {"403 Forbidden"} else {"502 Bad Gateway"}
@@ -122,6 +125,7 @@ priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay)
         if result is .Err(.Refused) {fail .Refused}
         return
     }
+    if t.keyed {reject_read(conn,cancel,"404 Not Found");return}
     let status=if chunk.range!="" {"206 Partial Content"} else {"200 OK"}
     let ranges=if chunk.manifest {""} else if chunk.range=="" {"Accept-Ranges: bytes\r\n"} else {
         "Accept-Ranges: bytes\r\nContent-Range: ${chunk.range}\r\n"
