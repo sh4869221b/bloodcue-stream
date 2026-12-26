@@ -1,0 +1,83 @@
+namespace delivery
+
+/// Byte slots are fetch units. Index entries can span several slots:
+/// a random access point must never skip the audio covering that time.
+@derive(Copy)
+priv struct SeekSpan { slots:u64,duration:u64 }
+priv struct SeekPlan { groups:Vec<Group>=[],spans:Vec<SeekSpan>=[] }
+
+priv fn seek_plan(video:[Part],audio:[Part]) -> Option<SeekPlan> {
+    let plan=SeekPlan {}
+    let j=0u64
+    let base=0u64
+    let from=0u64
+    let sound_end=0u64
+    for i in 0..video.len() {
+        let part=video[i]
+        let cut=part.start+part.duration
+        let last=i+1==video.len()
+        let first=j
+        // Include the audio covering the seek point immediately, even
+        // when it is much longer than one video fragment. A later audio
+        // part crossing the cut stays available to the next seek point.
+        while j<audio.len() {
+            let a=audio[j]
+            let until=a.start+a.duration
+            if !last && a.start>base && until>cut {break}
+            sound_end=until
+            j+=1
+        }
+        if j-first>32 {return .None}
+        plan.groups.push(Group {video:part.index,first,end:j})
+        if !last && sound_end>cut {continue}
+        if cut<=base || cut-base>0xffffffff {return .None}
+        plan.spans.push(SeekSpan {slots:i+1-from,duration:cut-base})
+        from=i+1
+        base=cut
+    }
+    if j!=audio.len() || plan.spans.len()==0 {return .None}
+    .Some(move plan)
+}
+
+test "seek spans keep six-second audio available throughout two-second video cuts" {
+    let video:Vec<Part>=[]
+    for i in 0..6u64 {video.push(Part {index:i+1,start:i*2000000,duration:2000000})}
+    let audio=[Part {index:10,start:0,duration:6000000},Part {index:11,start:6000000,duration:6000000}]
+    let plan=seek_plan(video,audio).get()?
+    assert plan.groups.len()==6 && plan.spans.len()==2
+    assert plan.spans[0].slots==3 && plan.spans[0].duration==6000000
+    assert plan.spans[1].slots==3 && plan.spans[1].duration==6000000
+    assert plan.groups[0].first==0 && plan.groups[0].end==1
+    assert plan.groups[3].first==1 && plan.groups[3].end==2
+    let mux=seek_plan(video,[]).get()?
+    assert mux.groups.len()==6 && mux.spans.len()==6
+}
+
+test "staggered cuts never seek beyond the audio covering the destination" {
+    let video:Vec<Part>=[]
+    for i in 0..12u64 {video.push(Part {index:i+1,start:i*2000000,duration:2000000})}
+    for delta in [500000u64,1999000,2005333,3000000,5500000,8000000] {
+        let audio:Vec<Part>=[]
+        let t=0u64
+        while t<24000000 {
+            let duration=std.num.min(delta,24000000-t)
+            audio.push(Part {index:100+audio.len(),start:t,duration})
+            t+=duration
+        }
+        let plan=seek_plan(video,audio).get()?
+        let previous=0u64
+        let start=0u64
+        for point in plan.spans {
+            let g=plan.groups[start]
+            assert g.first==previous && g.first<g.end
+            let current=audio[g.first]
+            assert current.start<=video[start].start && current.start+current.duration>video[start].start
+            for i in start..start+point.slots {
+                assert plan.groups[i].first==previous
+                previous=plan.groups[i].end
+            }
+            start+=point.slots
+        }
+        assert previous==audio.len() && start==video.len()
+    }
+}

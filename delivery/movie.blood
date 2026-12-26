@@ -157,32 +157,25 @@ pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Opti
     atom(mut payload,"mvex",extensions)
     result.prefix=box_copy(init,"ftyp")?
     atom(mut result.prefix,"moov",payload)
-    let j=0u64
     let longest=0u64
-    for i in 0..v.parts.len() {
-        let p=v.parts[i]
+    for p in v.parts {
         if p.duration>120000000 || p.start>v.duration || p.duration==0 {return .None}
         longest=std.num.max(longest,p.duration)
-        let first=j
-        // Assign by presentation time, not segment number: AAC frames
-        // frequently straddle the video cuts or add a short final fragment.
-        while j<a.parts.len() && (i+1==v.parts.len() ||
-            a.parts[j].start+a.parts[j].duration/2<p.start+p.duration) {
-            j+=1
-        }
-        if j-first>32 {return .None}
-        result.groups.push(Group {video:p.index,first,end:j})
     }
+    let plan=seek_plan(v.parts,a.parts)?
+    result.groups=move plan.groups
     let rate=if bandwidth==0 {16000000u64} else {bandwidth}
     let reserve=std.num.min(134217728u64,rate*longest/4000000+262144)
     result.slot=((reserve+65535)/65536)*65536
     let index:Vec<u8>=[]
-    for value in [0u64,if split {1u64} else {result.video_id},1000000,0,0,v.parts.len()] {
+    for value in [0u64,if split {1u64} else {result.video_id},1000000,0,0,plan.spans.len()] {
         word(mut index,value)
     }
-    for part in v.parts {
-        word(mut index,result.slot)
-        word(mut index,part.duration)
+    for span in plan.spans {
+        let size=result.slot*span.slots
+        if size>0x7fffffff {return .None}
+        word(mut index,size)
+        word(mut index,span.duration)
         word(mut index,0x90000000)
     }
     atom(mut result.prefix,"sidx",index)
