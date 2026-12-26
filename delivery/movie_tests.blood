@@ -47,9 +47,52 @@ test "interleaving relocates fragment IDs but leaves timestamps and payload in p
         let bad:Vec<u8>=[]
         assert !append_fragment(mut bad,input[0..n],1,2,1)
     }
+    let paired=input.clone()
+    atom(mut paired,"styp","test")
+    paired.push_bytes(input)
+    let many:Vec<u8>=[]
+    assert append_fragment(mut many,paired,1,2,43)
+    assert many.len()==150 && be(many,20)==43 && be(many,95)==44 && be(many,119)==2
+    assert be(many,135)==22 && many[149]==9
+    assert !append_fragment(mut many,paired[0..paired.len()-11],1,2,1) && many.len()==150
+    assert !append_fragment(mut many,paired,1,2,0xffffffff) && many.len()==150
     assert !append_fragment(mut out,input,2,1,2)
     input[43]=1
     assert !append_fragment(mut out,input,1,2,3)
     let free=free_box(500).get()?
     assert free_box(7) is .None && be(free,0)==500
+}
+
+test "separate movie clocks convert track duration and edit lengths but preserve media offsets" {
+    for version in [0u64,1] {
+        let body=Vec.filled<u8>(84,0)
+        body[0]=version.to_u8()
+        let field=if version==0 {20u64} else {28u64}
+        let low=field+version*4
+        put(mut body,low,120000)
+        let edits=Vec.filled<u8>(8+12+version*8,0)
+        edits[0]=version.to_u8()
+        put(mut edits,4,1)
+        put(mut edits,8+version*4,24000)
+        put(mut edits,12+version*8,1024)
+        let list:Vec<u8>=[]
+        atom(mut list,"elst",edits)
+        let header:Vec<u8>=[]
+        atom(mut header,"tkhd",body)
+        atom(mut header,"edts",list)
+        let track:Vec<u8>=[]
+        atom(mut track,"trak",header)
+        assert normalize_audio(mut track,48000,1000)
+        assert be(track,16+low)==2500
+        assert be(track,124+version*4)==500 && be(track,128+version*8)==1024
+        assert normalize_audio(mut track,1000,48000)
+        assert be(track,16+low)==120000 && be(track,124+version*4)==24000
+        put(mut track,120,99)
+        assert !normalize_audio(mut track,48000,1000)
+    }
+    let counter=Vec.filled<u8>(8,255)
+    assert rescale(mut counter,0,true,1,1000) && be(counter,0)==0xffffffff
+    counter[7]=254
+    assert !rescale(mut counter,0,true,1,1000)
+    assert !rescale(mut counter,4,false,1,1000)
 }

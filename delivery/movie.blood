@@ -128,7 +128,7 @@ pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Opti
     let result=Movie {video_id:header.id}
     if split {
         let h=parse_init(sound,true,true)?
-        if header.scale!=h.scale || a.parts.len()==0 ||
+        if !normalize_audio(mut h.tracks,h.scale,header.scale) || a.parts.len()==0 ||
             a.duration>v.duration+2000000 || v.duration>a.duration+2000000 {return .None}
         result.audio_id=h.id
         header.tracks.push_bytes(h.tracks)
@@ -195,8 +195,24 @@ pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Opti
 pub fn append_fragment(mut out:Vec<u8>,data:[u8],old_id:u64,new_id:u64,sequence:u64) -> bool {
     if data.len()>67108864 || sequence==0 || sequence>0xffffffff {return false}
     let entries=boxes(data,0,data.len()) ?? return false
-    let moof=one(entries,"moof") ?? return false
-    let mdat=one(entries,"mdat") ?? return false
+    let initial=out.len()
+    let count=0u64
+    let i=0u64
+    while i<entries.len() {
+        if entries[i].kind==be("mdat",0) {out.truncate(initial);return false}
+        if entries[i].kind!=be("moof",0) {i+=1;continue}
+        if i+1>=entries.len() || entries[i+1].kind!=be("mdat",0) || sequence+count>0xffffffff ||
+            !append_pair(mut out,data,entries[i],entries[i+1],old_id,new_id,sequence+count) {
+            out.truncate(initial)
+            return false
+        }
+        count+=1
+        i+=2
+    }
+    count!=0
+}
+
+priv fn append_pair(mut out:Vec<u8>,data:[u8],moof:Box,mdat:Box,old_id:u64,new_id:u64,sequence:u64) -> bool {
     if mdat.start!=moof.end || mdat.end==mdat.start+8 {return false}
     let children=boxes(data,moof.start+8,moof.end) ?? return false
     let mfhd=one(children,"mfhd") ?? return false

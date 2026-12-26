@@ -45,14 +45,16 @@ priv fn load_window(t:delivery.Routes,m:delivery.Movie,index:u64) -> Window need
     if index>=m.groups.len() {fail .Invalid}
     let group=m.groups[index]
     let data:Vec<u8>=[]
-    let first=index+group.first+1
+    // Up to 1024 top-level boxes give at most 512 pairs per resource.
+    // Sequence numbers must increase even after a seek to an uncached group.
+    let first=(index+group.first)*512+1
     let video=media_part(t,group.video)?
     let mapped=if m.audio_id==0 {0u64} else {1u64}
     if video.len()>m.slot || !delivery.append_fragment(mut data,video,m.video_id,mapped,first) {fail .Invalid}
     for j in group.first..group.end {
         let audio=media_part(t,m.audio[j].index)?
         if data.len()+audio.len()>m.slot ||
-            !delivery.append_fragment(mut data,audio,m.audio_id,2,index+j+2) {fail .Invalid}
+            !delivery.append_fragment(mut data,audio,m.audio_id,2,(index+j+1)*512+1) {fail .Invalid}
     }
     if data.len()+8>m.slot {fail .Invalid}
     data.push_bytes(delivery.free_box(m.slot-data.len()) ?? fail .Invalid)
