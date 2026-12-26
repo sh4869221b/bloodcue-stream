@@ -29,8 +29,10 @@ priv fn media_part(t:delivery.Routes,index:u64) -> Vec<u8> needs {Fragments} fai
 priv fn load_movie(mut t:delivery.Routes) -> delivery.Movie needs {Fragments} fails {browse.Failure} {
     let root=playlist_text(mut t,0)?
     let .Some(choice)=delivery.variant(t,root) else {fail .Unavailable}
+    let independent=delivery.independent_segments(root)
     let main=if choice.video==0 {root} else {playlist_text(mut t,choice.video)?}
     let .Some(video)=delivery.rendition(t,main) else {fail .Unavailable}
+    video.independent=video.independent || independent
     let audio=delivery.Rendition {}
     if choice.audio!=0 {
         let other=playlist_text(mut t,choice.audio)?

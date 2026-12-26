@@ -96,3 +96,12 @@ test "separate movie clocks convert track duration and edit lengths but preserve
     assert !rescale(mut counter,0,true,1,1000)
     assert !rescale(mut counter,4,false,1,1000)
 }
+
+test "byte time entries never assert a type 1 SAP without sample evidence" {
+    for raw in ["#EXTM3U\n#EXTINF:2,\nclip.m4s","#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS:NO",
+        "#EXTM3U\n#EXTINF:2,#EXT-X-INDEPENDENT-SEGMENTS"] {
+        assert sap_flags(independent_segments(raw))==0
+    }
+    let tagged="#EXTM3U\r\n#EXT-X-INDEPENDENT-SEGMENTS\r\n"
+    assert sap_flags(independent_segments(tagged))==0x80000000
+}

@@ -82,9 +82,9 @@ pub fn identify_origin(mut clocks:Vec<TrackClock>,data:[u8]) -> bool {
         let found=false
         for s in times {
             if s.track==c.track {
-                // Keep an edit which already maps the initial decode time
-                // to the beginning of this presentation (including priming).
-                if c.edit<s.value {clocks[i].shift=s.value}
+                // Only the epoch left after applying the edit is eligible
+                // for subtraction. A track at time zero anchors all tracks.
+                clocks[i].shift=if c.edit<s.value {s.value-c.edit} else {0u64}
                 found=true
                 break
             }
@@ -95,7 +95,6 @@ pub fn identify_origin(mut clocks:Vec<TrackClock>,data:[u8]) -> bool {
     for i in 0..clocks.len() {
         let shift=initial[i].shift
         for c in initial {
-            if c.shift==0 && c.edit!=0 {continue}
             shift=std.num.min(shift,clock_ticks(c.shift,c.scale,initial[i].scale))
         }
         clocks[i].shift=shift
@@ -171,4 +170,23 @@ test "a compensating edit is retained and 64-bit epochs lose no precision" {
     let fresh:Vec<TrackClock>=[TrackClock {track:1,scale:48000,edit:0}]
     assert identify_origin(mut fresh,initial) && map_origin(fresh,mut initial)
     assert stamps(initial).get()?[0].value==0
+}
+
+test "an already edited video anchors a twenty millisecond delayed audio track" {
+    let clocks:Vec<TrackClock>=[
+        TrackClock {track:1,scale:90000,edit:9000000},
+        TrackClock {track:2,scale:48000,edit:4800000}
+    ]
+    let first:Vec<u8>=[]
+    clock_fixture(mut first,1,9000000,true)
+    clock_fixture(mut first,2,4800960,false)
+    let copy=first.clone()
+    assert identify_origin(mut clocks,first) && map_origin(clocks,mut first)
+    assert first==copy && clocks[0].shift==0 && clocks[1].shift==0
+    let later:Vec<u8>=[]
+    clock_fixture(mut later,1,9450000,true)
+    clock_fixture(mut later,2,5040960,false)
+    assert identify_origin(mut clocks,later)
+    assert clocks[0].shift==450000 && clocks[1].shift==240000
+    assert map_origin(clocks,mut later) && later==copy
 }

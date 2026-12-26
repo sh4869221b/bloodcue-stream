@@ -117,6 +117,14 @@ pub struct Movie {
     size:u64=0
 }
 
+/// A sidx byte/time reference is not a declaration of a random access
+/// point. With no playlist guarantee leave the SAP information unknown:
+/// the decoder must use the fragment sample flags for preroll. Even with
+/// independent segments, HLS does not promise a particular ISO SAP type.
+priv fn sap_flags(independent:bool) -> u64 {
+    if independent {0x80000000} else {0}
+}
+
 /// A fixed, ranged address space lets a seek work before later fragments
 /// have been fetched. ISO 'free' boxes occupy unused bytes in each group.
 /// The final free box keeps a tail probe independent of the last segment.
@@ -178,7 +186,7 @@ pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Opti
         if size>0x7fffffff {return .None}
         word(mut index,size)
         word(mut index,span.duration)
-        word(mut index,0x90000000)
+        word(mut index,sap_flags(v.independent))
     }
     atom(mut result.prefix,"sidx",index)
     result.size=result.prefix.len()+bytes+TRAILER
