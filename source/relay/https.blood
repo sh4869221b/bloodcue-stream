@@ -3,7 +3,10 @@ namespace player
 /// Restricted playback service. Only fixed watch/access endpoints and
 /// Resources issued by delivery.resolve enter this path. No browser auth,
 /// redirect, automatic cookies, or credential logging on media requests.
-priv struct Permit { root:delivery.Resource,bid:str,scope:str="/" }
+priv struct Permit {
+    root:delivery.Resource,bid:str,scope:str="/"
+    comments:Option<PlaybackComments>=.None
+}
 priv enum MediaRequest {
     Grant {access:delivery.Access,id:str,login:Option<ProtectedLogin>}
     Fragment {resource:delivery.Resource,range:str,bid:str}
@@ -98,11 +101,15 @@ priv fn fragment_problem(e:HttpFailure) -> browse.Failure {
 priv fn watch_problem(e:HttpFailure,signed:bool) -> browse.Failure {
     if signed {browse_failure(e)} else {media_problem(e)}
 }
-priv fn permit_stream(id:str,quality:delivery.Quality,login:Option<ProtectedLogin>,cancel:u64) -> Permit
+priv fn permit_stream(q:PlayQuery,cancel:u64) -> Permit
     needs {Win,StreamNet} fails {browse.Failure}
 {
+    let id=q.id
+    let login=q.login
+    if (login is .Some(_))!=(q.revision is .Some(_)) {fail .Invalid}
     let r=browse.Route {section:.Watch,key:id.clone()}
     let stamp=wall_ms()
+    let issued=Win.ticks()
     let .Some(req)=browse.request(r,login is .Some(_),stamp) else {fail .Invalid}
     let session=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
     defer {close_http(move session)}
@@ -112,10 +119,13 @@ priv fn permit_stream(id:str,quality:delivery.Quality,login:Option<ProtectedLogi
         else {request_bytes(session,watch)?}
     } catch {e=>fail watch_problem(e,login is .Some(_))}
     if login is .Some(_) && (browse.viewer_problem(raw,id) ?? .Some(.Invalid)) is .Some(issue) {fail issue}
-    let .Some(right)=(delivery.access(raw,id,quality) ?? .None) else {fail .Unavailable}
+    let .Some(right)=(delivery.access(raw,id,q.quality) ?? .None) else {fail .Unavailable}
     let query=MediaRequest.Grant {access:move right,id:id.clone(),login:login.clone()}
     let reply=try {media_response(session,query)?} catch {e=>fail media_problem(e)}
     let .Issued(grant)=reply else {fail .Invalid}
+    // Comment metadata is optional. A missing, invalid, or oversized
+    // projection must never prevent authorized video and audio playback.
+    grant.comments=playback_comments(raw,id,q.revision,issued)
     move grant
 }
 
@@ -147,8 +157,9 @@ priv fn stream_worker(block:u64) needs {Win,StreamNet,Cng,std.Unsafe} fails {bro
     let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
     let q=std.json.decode_bytes<PlayQuery>(input_copy(block)) ?? fail .Invalid
     if !browse.watch_id(q.id) || cancelled(cancel) {fail .Cancelled}
-    let grant=permit_stream(q.id,q.quality,q.login,cancel)?
-    provide {Fragments.Https(grant,cancel)} {serve_stream(block,grant.root,q.notice)?}
+    let grant=permit_stream(q,cancel)?
+    let comments=grant.comments.take()
+    provide {Fragments.Https(grant,cancel)} {serve_stream(block,grant.root,q.notice,move comments)?}
 }
 
 test "only the signed watch 401 is login evidence, never a permit or CDN status" {
