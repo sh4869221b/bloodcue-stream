@@ -96,17 +96,25 @@ priv fn obtain(mut t:delivery.Routes,q:delivery.Read) -> MediaChunk needs {Fragm
     move chunk
 }
 
-priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes) needs {Win,StreamNet,Fragments} fails {browse.Failure} {
+priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay) needs {Win,StreamNet,Fragments} fails {browse.Failure} {
     let peer:[u32;4]=[0;4]
     let size:[i32;1]=[16]
     let conn=StreamNet.accept(fd,mut peer,mut size)
     if conn==BAD_HANDLE {return}
-    defer {let _=StreamNet.close(conn)}
+    let transferred=false
+    defer {if !transferred {let _=StreamNet.close(conn)}}
     if peer[1]!=LOCALHOST || size[0]!=16 || cancelled(cancel) {return}
     if StreamNet.option(conn,65535,0x1006,[1500],4)!=0 ||
        StreamNet.option(conn,65535,0x1005,[3000],4)!=0 {return}
     let .Some(header)=receive_header(conn) else {return}
     let .Some(q)=delivery.authorize(t,header) else {reject_read(conn,cancel,"404 Not Found");return}
+    if q.movie {
+        let result=try begin_movie(conn,cancel,mut t,mut relay,q)
+        if result is .Ok(queued) {transferred=queued;return}
+        if result is .Err(.Refused) {reject_read(conn,cancel,"403 Forbidden");fail .Refused}
+        reject_read(conn,cancel,"502 Bad Gateway")
+        return
+    }
     let result=try obtain(mut t,q)
     let .Ok(chunk)=result else {
         let status=if result is .Err(.Refused) {"403 Forbidden"} else {"502 Bad Gateway"}

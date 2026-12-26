@@ -1,0 +1,192 @@
+namespace delivery
+
+/// The EXTINF timeline starts at zero. Resolve a non-zero media epoch
+/// once from the opening group, before the reader can request a seek.
+/// Track IDs here have already been mapped to their output identities.
+@derive(Copy)
+pub struct TrackClock { track:u64,scale:u64,edit:u64,shift:u64=0 }
+
+priv fn read_time(data:[u8],p:u64,wide:bool) -> u64 {
+    if wide {(be(data,p)<<32)|be(data,p+4)} else {be(data,p)}
+}
+
+priv fn media_clock(data:[u8],track:u64) -> Option<TrackClock> {
+    let children=boxes(data,8,data.len())?
+    let mdia=one(children,"mdia")?
+    let mdhd=one(boxes(data,mdia.start+8,mdia.end)?,"mdhd")?
+    if mdhd.end-mdhd.start<24 || data[mdhd.start+8]>1 {return .None}
+    let pos=if data[mdhd.start+8]==1 {28u64} else {20u64}
+    if pos+4>mdhd.end-mdhd.start {return .None}
+    let scale=be(data,mdhd.start+pos)
+    if scale==0 {return .None}
+    let clock=TrackClock {track,scale,edit:0}
+    for child in children {
+        if child.kind!=be("edts",0) {continue}
+        for entry in boxes(data,child.start+8,child.end)? {
+            if entry.kind!=be("elst",0) {continue}
+            if entry.end-entry.start<16 || data[entry.start+8]>1 {return .None}
+            let wide=data[entry.start+8]==1
+            let stride=if wide {20u64} else {12u64}
+            let count=be(data,entry.start+12)
+            if entry.end-entry.start!=16+count*stride {return .None}
+            for i in 0..count {
+                let start=entry.start+16+i*stride+if wide {8u64} else {4u64}
+                let time=read_time(data,start,wide)
+                // Skip empty edits, whose media_time is signed -1.
+                if time==(if wide {0xffffffffffffffffu64} else {0xffffffffu64}) {continue}
+                clock.edit=time
+                return .Some(clock)
+            }
+        }
+    }
+    .Some(clock)
+}
+
+@derive(Copy)
+priv struct Stamp { track:u64,at:u64,wide:bool,value:u64 }
+priv fn stamps(data:[u8]) -> Option<Vec<Stamp>> {
+    let result:Vec<Stamp>=[]
+    for item in boxes(data,0,data.len())? {
+        if item.kind!=be("moof",0) {continue}
+        for child in boxes(data,item.start+8,item.end)? {
+            if child.kind!=be("traf",0) {continue}
+            let entries=boxes(data,child.start+8,child.end)?
+            let head=one(entries,"tfhd")?
+            let time=one(entries,"tfdt")?
+            if head.end-head.start<16 || time.end-time.start<16 || data[time.start+8]>1 {return .None}
+            let wide=data[time.start+8]==1
+            if wide && time.end-time.start<20 {return .None}
+            let at=time.start+12
+            result.push(Stamp {track:be(data,head.start+12),at,wide,value:read_time(data,at,wide)})
+        }
+    }
+    if result.len()==0 {return .None}
+    .Some(move result)
+}
+
+/// Use the earliest uncompensated decode time in each track's units.
+/// Integer quotient/remainder conversion avoids overflowing the product
+/// of an absolute 64-bit origin and another track's clock rate.
+priv fn clock_ticks(value:u64,source:u64,target:u64) -> u64 {
+    let seconds=value/source
+    let fraction=(value%source)*target/source
+    if seconds>(0xffffffffffffffffu64-fraction)/target {return 0xffffffffffffffffu64}
+    seconds*target+fraction
+}
+
+pub fn identify_origin(mut clocks:Vec<TrackClock>,data:[u8]) -> bool {
+    let times=stamps(data) ?? return false
+    for i in 0..clocks.len() {
+        let c=clocks[i]
+        if c.scale==0 || c.scale>0xffffffff {return false}
+        let found=false
+        for s in times {
+            if s.track==c.track {
+                // Only the epoch left after applying the edit is eligible
+                // for subtraction. A track at time zero anchors all tracks.
+                clocks[i].shift=if c.edit<s.value {s.value-c.edit} else {0u64}
+                found=true
+                break
+            }
+        }
+        if !found {return false}
+    }
+    let initial=clocks.clone()
+    for i in 0..clocks.len() {
+        let shift=initial[i].shift
+        for c in initial {
+            shift=std.num.min(shift,clock_ticks(c.shift,c.scale,initial[i].scale))
+        }
+        clocks[i].shift=shift
+    }
+    true
+}
+
+/// Change only the decode-time fields. All payload, composition offsets,
+/// durations, track edits and relative A/V offsets remain untouched.
+pub fn map_origin(clocks:[TrackClock],mut data:Vec<u8>) -> bool {
+    let times=stamps(data) ?? return false
+    for stamp in times {
+        let found=false
+        for c in clocks {
+            if stamp.track!=c.track {continue}
+            if stamp.value<c.shift {return false}
+            let value=stamp.value-c.shift
+            if stamp.wide {
+                put(mut data,stamp.at,value>>32)
+                put(mut data,stamp.at+4,value)
+            } else {put(mut data,stamp.at,value)}
+            found=true
+            break
+        }
+        if !found {return false}
+    }
+    true
+}
+
+priv fn clock_fixture(mut data:Vec<u8>,track:u64,stamp:u64,wide:bool) {
+    let h:Vec<u8>=[]
+    word(mut h,0x20000)
+    word(mut h,track)
+    let t:Vec<u8>=[]
+    word(mut t,if wide {0x01000000u64} else {0u64})
+    if wide {word(mut t,stamp>>32)}
+    word(mut t,stamp)
+    let traf:Vec<u8>=[]
+    atom(mut traf,"tfhd",h)
+    atom(mut traf,"tfdt",t)
+    let moof:Vec<u8>=[]
+    atom(mut moof,"traf",traf)
+    atom(mut data,"moof",moof)
+    atom(mut data,"mdat",[1u8,2,3])
+}
+test "a nonzero first decode time is normalized once, even for later out-of-order seeks" {
+    let clocks:Vec<TrackClock>=[TrackClock {track:1,scale:90000,edit:0},TrackClock {track:2,scale:48000,edit:0}]
+    let start:Vec<u8>=[]
+    clock_fixture(mut start,1,9000000,false)
+    clock_fixture(mut start,2,4800960,true)
+    assert identify_origin(mut clocks,start)
+    assert map_origin(clocks,mut start)
+    let first=stamps(start).get()?
+    assert first[0].value==0 && first[1].value==960
+    let later:Vec<u8>=[]
+    clock_fixture(mut later,1,9450000,false)
+    clock_fixture(mut later,2,5040960,true)
+    assert map_origin(clocks,mut later)
+    let next=stamps(later).get()?
+    assert next[0].value==450000 && next[1].value==240960
+    let invalid:Vec<u8>=[]
+    clock_fixture(mut invalid,1,1,false)
+    assert !map_origin(clocks,mut invalid)
+}
+test "a compensating edit is retained and 64-bit epochs lose no precision" {
+    let epoch=0x100000042u64
+    let initial:Vec<u8>=[]
+    clock_fixture(mut initial,1,epoch,true)
+    let mapped:Vec<TrackClock>=[TrackClock {track:1,scale:48000,edit:epoch+1024}]
+    assert identify_origin(mut mapped,initial)
+    let copy=initial.clone()
+    assert map_origin(mapped,mut copy) && initial==copy
+    let fresh:Vec<TrackClock>=[TrackClock {track:1,scale:48000,edit:0}]
+    assert identify_origin(mut fresh,initial) && map_origin(fresh,mut initial)
+    assert stamps(initial).get()?[0].value==0
+}
+
+test "an already edited video anchors a twenty millisecond delayed audio track" {
+    let clocks:Vec<TrackClock>=[
+        TrackClock {track:1,scale:90000,edit:9000000},
+        TrackClock {track:2,scale:48000,edit:4800000}
+    ]
+    let first:Vec<u8>=[]
+    clock_fixture(mut first,1,9000000,true)
+    clock_fixture(mut first,2,4800960,false)
+    let copy=first.clone()
+    assert identify_origin(mut clocks,first) && map_origin(clocks,mut first)
+    assert first==copy && clocks[0].shift==0 && clocks[1].shift==0
+    let later:Vec<u8>=[]
+    clock_fixture(mut later,1,9450000,true)
+    clock_fixture(mut later,2,5040960,false)
+    assert identify_origin(mut clocks,later)
+    assert clocks[0].shift==450000 && clocks[1].shift==240000
+    assert map_origin(clocks,mut later) && later==copy
+}

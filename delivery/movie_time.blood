@@ -1,0 +1,47 @@
+namespace delivery
+
+/// tkhd.duration and elst.segment_duration use the movie timescale. Keep
+/// mdhd, tfdt, trun and elst.media_time in the original track's units.
+priv fn rescale(mut b:Vec<u8>,p:u64,wide:bool,source:u64,target:u64) -> bool {
+    if source==0 || source>1000000000 || target==0 || target>1000000000 {return false}
+    let last=if wide {0xffffffffffffffffu64} else {0xffffffffu64}
+    let value=if wide {(be(b,p)<<32)|be(b,p+4)} else {be(b,p)}
+    if value==last || value==0 || source==target {return true}
+    let whole=value/source
+    let remainder=((value%source)*target+source/2)/source
+    if whole>(last-1-remainder)/target {return false}
+    let converted=whole*target+remainder
+    if wide {
+        put(mut b,p,converted>>32)
+        put(mut b,p+4,converted)
+    } else {put(mut b,p,converted)}
+    true
+}
+
+priv fn normalize_audio(mut track:Vec<u8>,source:u64,target:u64) -> bool {
+    if source==target {return true}
+    let root=one(boxes(track,0,track.len()) ?? return false,"trak") ?? return false
+    let children=boxes(track,root.start+8,root.end) ?? return false
+    let tkhd=one(children,"tkhd") ?? return false
+    if tkhd.end-tkhd.start<32 || track[tkhd.start+8]>1 {return false}
+    let wide=track[tkhd.start+8]==1
+    if wide && tkhd.end-tkhd.start<44 {return false}
+    let p=tkhd.start+if wide {36u64} else {28u64}
+    if !rescale(mut track,p,wide,source,target) {return false}
+    for entry in children {
+        if entry.kind!=be("edts",0) {continue}
+        let edits=boxes(track,entry.start+8,entry.end) ?? return false
+        for edit in edits {
+            if edit.kind!=be("elst",0) {continue}
+            if edit.end-edit.start<16 || track[edit.start+8]>1 {return false}
+            let long=track[edit.start+8]==1
+            let stride=if long {20u64} else {12u64}
+            let count=be(track,edit.start+12)
+            if edit.end-edit.start!=16+count*stride {return false}
+            for i in 0..count {
+                if !rescale(mut track,edit.start+16+i*stride,long,source,target) {return false}
+            }
+        }
+    }
+    true
+}

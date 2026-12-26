@@ -1,0 +1,107 @@
+namespace delivery
+
+test "authorized HLS with an alternate AAC track retains durations and the matching group" {
+    let root=initial(TEST_ROOT).get()?
+    let t=routes(root,45300,TEST_KEY).get()?
+    let text="#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"other\",URI=\"other.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",URI=\"a.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=820000,CODECS=\"video,audio\",AUDIO=\"g\"\nv.m3u8\n"
+    let changed=rewrite(mut t,root,text).get()?
+    let master=variant(t,changed).get()?
+    assert master.video==3 && master.audio==2 && master.bandwidth==820000
+    let track=t.items[master.audio].clone()
+    let doc="#EXTM3U\n#EXT-X-MAP:URI=\"init.cmfa\"\n#EXTINF:2.005333,\na.cmfa\n#EXTINF:0.021333,\nb.cmfa\n#EXT-X-ENDLIST"
+    let raw=rewrite(mut t,track,doc).get()?
+    let r=rendition(t,raw).get()?
+    assert r.parts.len()==2 && r.parts[1].start==2005333 && r.duration==2026666 && r.init==4
+    assert rendition(t,doc) is .None
+    for tag in ["#EXT-X-KEY:METHOD=AES-128","#EXT-X-DISCONTINUITY","#EXT-X-BYTERANGE:19","#EXT-X-GAP"] {
+        assert rendition(t,"$raw\n$tag") is .None
+    }
+    for bad in ["#EXTINF:-1,","#EXTINF:0,","#EXTINF:2..3,","#EXTINF:999999,"] {
+        assert interval(bad) is .None
+    }
+}
+test "movie ranges use half-open offsets and reject unsatisfiable requests" {
+    let s=movie_range("bytes=-3",100).get()?
+    assert s.start==97 && s.end==100
+    assert movie_range("bytes=5-999",100).get()?.end==100
+    assert movie_range("bytes=5-5",100).get()?.end==6
+    for bad in ["bytes=100-","bytes=99-1","bytes=0-,1-2","bytes=-0"] {
+        assert movie_range(bad,100) is .None
+    }
+}
+test "interleaving relocates fragment IDs but leaves timestamps and payload in place" {
+    let head:Vec<u8>=[]
+    let traf:Vec<u8>=[]
+    let input:Vec<u8>=[]
+    atom(mut head,"mfhd",[0u8,0,0,0,0,0,0,7])
+    atom(mut traf,"tfhd",[0u8,2,0,0,0,0,0,1])
+    atom(mut traf,"tfdt",[0u8,0,0,0,0,0,0,22])
+    atom(mut head,"traf",traf)
+    atom(mut input,"moof",head)
+    atom(mut input,"mdat",[1u8,4,9])
+    let out:Vec<u8>=[]
+    assert append_fragment(mut out,input,1,2,12)
+    assert out.len()==input.len() && be(out,20)==12 && be(out,44)==2
+    assert be(out,60)==22 && out[72]==1 && out[74]==9 && be(input,44)==1
+    for n in 0..input.len() {
+        let bad:Vec<u8>=[]
+        assert !append_fragment(mut bad,input[0..n],1,2,1)
+    }
+    let paired=input.clone()
+    atom(mut paired,"styp","test")
+    paired.push_bytes(input)
+    let many:Vec<u8>=[]
+    assert append_fragment(mut many,paired,1,2,43)
+    assert many.len()==150 && be(many,20)==43 && be(many,95)==44 && be(many,119)==2
+    assert be(many,135)==22 && many[149]==9
+    assert !append_fragment(mut many,paired[0..paired.len()-11],1,2,1) && many.len()==150
+    assert !append_fragment(mut many,paired,1,2,0xffffffff) && many.len()==150
+    assert !append_fragment(mut out,input,2,1,2)
+    input[43]=1
+    assert !append_fragment(mut out,input,1,2,3)
+    let free=free_box(500).get()?
+    assert free_box(7) is .None && be(free,0)==500
+}
+
+test "separate movie clocks convert track duration and edit lengths but preserve media offsets" {
+    for version in [0u64,1] {
+        let body=Vec.filled<u8>(84,0)
+        body[0]=version.to_u8()
+        let field=if version==0 {20u64} else {28u64}
+        let low=field+version*4
+        put(mut body,low,120000)
+        let edits=Vec.filled<u8>(8+12+version*8,0)
+        edits[0]=version.to_u8()
+        put(mut edits,4,1)
+        put(mut edits,8+version*4,24000)
+        put(mut edits,12+version*8,1024)
+        let list:Vec<u8>=[]
+        atom(mut list,"elst",edits)
+        let header:Vec<u8>=[]
+        atom(mut header,"tkhd",body)
+        atom(mut header,"edts",list)
+        let track:Vec<u8>=[]
+        atom(mut track,"trak",header)
+        assert normalize_audio(mut track,48000,1000)
+        assert be(track,16+low)==2500
+        assert be(track,124+version*4)==500 && be(track,128+version*8)==1024
+        assert normalize_audio(mut track,1000,48000)
+        assert be(track,16+low)==120000 && be(track,124+version*4)==24000
+        put(mut track,120,99)
+        assert !normalize_audio(mut track,48000,1000)
+    }
+    let counter=Vec.filled<u8>(8,255)
+    assert rescale(mut counter,0,true,1,1000) && be(counter,0)==0xffffffff
+    counter[7]=254
+    assert !rescale(mut counter,0,true,1,1000)
+    assert !rescale(mut counter,4,false,1,1000)
+}
+
+test "byte time entries never assert a type 1 SAP without sample evidence" {
+    for raw in ["#EXTM3U\n#EXTINF:2,\nclip.m4s","#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS:NO",
+        "#EXTM3U\n#EXTINF:2,#EXT-X-INDEPENDENT-SEGMENTS"] {
+        assert sap_flags(independent_segments(raw))==0
+    }
+    let tagged="#EXTM3U\r\n#EXT-X-INDEPENDENT-SEGMENTS\r\n"
+    assert sap_flags(independent_segments(tagged))==0x80000000
+}

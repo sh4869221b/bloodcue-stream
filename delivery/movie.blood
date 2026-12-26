@@ -1,0 +1,250 @@
+namespace delivery
+
+/// ISO BMFF fragments from an authorized, finite fMP4 HLS rendition.
+/// Keep the encoded samples and relative timestamps intact. Media Foundation
+/// needs one movie header, stable track IDs and a duration to seek by URL.
+@derive(Copy)
+priv struct Box { start:u64,end:u64,kind:u64 }
+
+priv fn be(b:[u8],i:u64) -> u64 {
+    b[i].to_u64()<<24 | b[i+1].to_u64()<<16 | b[i+2].to_u64()<<8 | b[i+3].to_u64()
+}
+priv fn put(mut b:Vec<u8>,i:u64,n:u64) {
+    b[i]=((n>>24)&255).to_u8()
+    b[i+1]=((n>>16)&255).to_u8()
+    b[i+2]=((n>>8)&255).to_u8()
+    b[i+3]=(n&255).to_u8()
+}
+priv fn word(mut b:Vec<u8>,n:u64) {
+    let start=b.len()
+    b.push_bytes([0u8,0,0,0])
+    put(mut b,start,n)
+}
+priv fn atom(mut out:Vec<u8>,kind:str,body:[u8]) {
+    word(mut out,body.len()+8)
+    out.push_bytes(kind)
+    out.push_bytes(body)
+}
+
+priv fn boxes(data:[u8],lo:u64,hi:u64) -> Option<Vec<Box>> {
+    let list:Vec<Box>=[]
+    if hi>data.len() || lo>=hi {return .None}
+    let p=lo
+    while p<hi {
+        if hi-p<8 || list.len()>=1024 {return .None}
+        let size=be(data,p)
+        if size<8 || size>hi-p {return .None}
+        list.push(Box {start:p,end:p+size,kind:be(data,p+4)})
+        p+=size
+    }
+    .Some(move list)
+}
+
+priv fn one(entries:[Box],key:str) -> Option<Box> {
+    let result:Option<Box>=.None
+    for v in entries {
+        if v.kind==be(key,0) {
+            if result is .Some(_) {return .None}
+            result=.Some(v)
+        }
+    }
+    result
+}
+priv fn box_copy(data:[u8],key:str) -> Option<Vec<u8>> {
+    let b=one(boxes(data,0,data.len())?,key)?
+    .Some(data[b.start..b.end].to_vec())
+}
+
+priv struct Header { clocks:Vec<TrackClock>=[],head:Vec<u8>, tracks:Vec<u8>=[],defaults:Vec<u8>=[], id:u64=0, scale:u64 }
+priv fn parse_init(data:[u8],split:bool,sound:bool) -> Option<Header> {
+    if data.len()>4194304 {return .None}
+    let moov=box_copy(data,"moov")?
+    let entries=boxes(moov,8,moov.len())?
+    let head=one(entries,"mvhd")?
+    let ext=one(entries,"mvex")?
+    let mvhd=moov[head.start..head.end].to_vec()
+    if mvhd.len()<108 || mvhd[8]>1 {return .None}
+    let scale=be(mvhd,if mvhd[8]==1 {28u64} else {20u64})
+    if scale==0 || scale>1000000000 {return .None}
+    let out=Header {head:move mvhd,scale}
+    let ids:Set<u64>=Set.new()
+    for item in entries {
+        if item.kind==be("pssh",0) {return .None}
+        if item.kind!=be("trak",0) {continue}
+        let track=moov[item.start..item.end].to_vec()
+        let children=boxes(track,8,track.len())?
+        let tkhd=one(children,"tkhd")?
+        let media=one(children,"mdia")?
+        let handler=one(boxes(track,media.start+8,media.end)?,"hdlr")?
+        if tkhd.end-tkhd.start<36 || track[tkhd.start+8]>1 || handler.end-handler.start<20 {return .None}
+        let type_id=be(track,handler.start+16)
+        let p=tkhd.start+if track[tkhd.start+8]==1 {28u64} else {20u64}
+        let id=be(track,p)
+        if id==0 || !ids.insert(id) {return .None}
+        if split {
+            if ids.len()>1 || type_id!=be(if sound {"soun"} else {"vide"},0) {return .None}
+            put(mut track,p,if sound {2u64} else {1u64})
+        }
+        if type_id==be("vide",0) || sound {out.id=id}
+        out.clocks.push(media_clock(track,be(track,p))?)
+        out.tracks.push_bytes(track)
+    }
+    if out.id==0 || ids.len()>8 {return .None}
+    let seen:Set<u64>=Set.new()
+    for child in boxes(moov,ext.start+8,ext.end)? {
+        if child.kind!=be("trex",0) {continue}
+        let defaults=moov[child.start..child.end].to_vec()
+        if defaults.len()!=32 {return .None}
+        let id=be(defaults,12)
+        if !ids.contains(id) || !seen.insert(id) {return .None}
+        if split {put(mut defaults,12,if sound {2u64} else {1u64})}
+        out.defaults.push_bytes(defaults)
+    }
+    if seen.len()!=ids.len() {return .None}
+    .Some(move out)
+}
+
+@derive(Copy)
+pub struct Group { video:u64,first:u64,end:u64,offset:u64=0,size:u64=0 }
+pub struct Movie {
+    prefix:Vec<u8>=[]
+    groups:Vec<Group>=[]
+    audio:Vec<Part>=[]
+    video_id:u64=0
+    audio_id:u64=0
+    clocks:Vec<TrackClock>=[]
+    max_slot:u64=0
+    size:u64=0
+}
+
+/// A sidx byte/time reference is not a declaration of a random access
+/// point. With no playlist guarantee leave the SAP information unknown:
+/// the decoder must use the fragment sample flags for preroll. Even with
+/// independent segments, HLS does not promise a particular ISO SAP type.
+priv fn sap_flags(independent:bool) -> u64 {
+    if independent {0x80000000} else {0}
+}
+
+/// A fixed, ranged address space lets a seek work before later fragments
+/// have been fetched. ISO 'free' boxes occupy unused bytes in each group.
+/// The final free box keeps a tail probe independent of the last segment.
+pub const TRAILER:u64=65536
+
+pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Option<Movie> {
+    let split=a.init!=0
+    if v.parts.len()==0 || v.parts.len()>65535 || v.duration==0 || v.duration>86400000000 ||
+        bandwidth>1000000000 || split!=(sound.len()>0) {return .None}
+    let header=parse_init(init,split,false)?
+    let result=Movie {video_id:header.id}
+    if split {
+        let h=parse_init(sound,true,true)?
+        if !normalize_audio(mut h.tracks,h.scale,header.scale) || a.parts.len()==0 ||
+            a.duration>v.duration+2000000 || v.duration>a.duration+2000000 {return .None}
+        result.audio_id=h.id
+        for c in h.clocks {header.clocks.push(c)}
+        header.tracks.push_bytes(h.tracks)
+        header.defaults.push_bytes(h.defaults)
+        put(mut header.head,header.head.len()-4,3)
+        result.audio=a.parts.clone()
+    }
+    result.clocks=move header.clocks
+    let duration=(v.duration/1000000)*header.scale+(v.duration%1000000*header.scale+500000)/1000000
+    if duration==0 {return .None}
+    if header.head[8]==0 {
+        if duration>0xffffffff {return .None}
+        put(mut header.head,24,duration)
+    } else {
+        put(mut header.head,32,duration>>32)
+        put(mut header.head,36,duration)
+    }
+    let end:Vec<u8>=[]
+    word(mut end,if duration>0xffffffff {0x01000000u64} else {0u64})
+    if duration>0xffffffff {word(mut end,duration>>32)}
+    word(mut end,duration)
+    let extensions:Vec<u8>=[]
+    atom(mut extensions,"mehd",end)
+    extensions.push_bytes(header.defaults)
+    let payload=header.head.clone()
+    payload.push_bytes(header.tracks)
+    atom(mut payload,"mvex",extensions)
+    result.prefix=box_copy(init,"ftyp")?
+    atom(mut result.prefix,"moov",payload)
+    let plan=seek_plan(v.parts,a.parts)?
+    result.max_slot=lay_out(mut plan,v.parts,a.parts,bandwidth)?
+    result.groups=move plan.groups
+    let index:Vec<u8>=[]
+    for value in [0u64,if split {1u64} else {result.video_id},1000000,0,0,plan.spans.len()] {
+        word(mut index,value)
+    }
+    let first=0u64
+    let bytes=0u64
+    for span in plan.spans {
+        let group=result.groups[first+span.slots-1]
+        let size=group.offset+group.size-bytes
+        first+=span.slots
+        bytes+=size
+        if size>0x7fffffff {return .None}
+        word(mut index,size)
+        word(mut index,span.duration)
+        word(mut index,sap_flags(v.independent))
+    }
+    atom(mut result.prefix,"sidx",index)
+    result.size=result.prefix.len()+bytes+TRAILER
+    .Some(move result)
+}
+
+/// Only self-relative fragments can be relocated. Neither data offsets
+/// inside the moof/mdat pair nor the compressed media bytes change.
+pub fn append_fragment(mut out:Vec<u8>,data:[u8],old_id:u64,new_id:u64,sequence:u64) -> bool {
+    if data.len()>67108864 || sequence==0 || sequence>0xffffffff {return false}
+    let entries=boxes(data,0,data.len()) ?? return false
+    let initial=out.len()
+    let count=0u64
+    let i=0u64
+    while i<entries.len() {
+        if entries[i].kind==be("mdat",0) {out.truncate(initial);return false}
+        if entries[i].kind!=be("moof",0) {i+=1;continue}
+        if i+1>=entries.len() || entries[i+1].kind!=be("mdat",0) || sequence+count>0xffffffff ||
+            !append_pair(mut out,data,entries[i],entries[i+1],old_id,new_id,sequence+count) {
+            out.truncate(initial)
+            return false
+        }
+        count+=1
+        i+=2
+    }
+    count!=0
+}
+
+priv fn append_pair(mut out:Vec<u8>,data:[u8],moof:Box,mdat:Box,old_id:u64,new_id:u64,sequence:u64) -> bool {
+    if mdat.start!=moof.end || mdat.end==mdat.start+8 {return false}
+    let children=boxes(data,moof.start+8,moof.end) ?? return false
+    let mfhd=one(children,"mfhd") ?? return false
+    if mfhd.end-mfhd.start!=16 {return false}
+    let base=out.len()
+    out.push_bytes(data[moof.start..moof.end])
+    put(mut out,base+(mfhd.start-moof.start)+12,sequence)
+    let count=0u64
+    for child in children {
+        if child.kind!=be("traf",0) {continue}
+        let records=boxes(data,child.start+8,child.end) ?? return false
+        let tfhd=one(records,"tfhd") ?? return false
+        if tfhd.end-tfhd.start<16 || (be(data,tfhd.start+8)&1)!=0 ||
+            one(records,"tfdt") is .None {return false}
+        if new_id!=0 {
+            if count!=0 || be(data,tfhd.start+12)!=old_id {return false}
+            put(mut out,base+(tfhd.start-moof.start)+12,new_id)
+        }
+        count+=1
+    }
+    if count==0 {return false}
+    out.push_bytes(data[mdat.start..mdat.end])
+    true
+}
+
+pub fn free_box(bytes:u64) -> Option<Vec<u8>> {
+    if bytes<8 || bytes>0xffffffff {return .None}
+    let data:Vec<u8>=[]
+    word(mut data,bytes)
+    data.push_bytes("free")
+    .Some(move data)
+}

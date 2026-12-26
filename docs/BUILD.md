@@ -1,6 +1,6 @@
 # BloodCue Stream をビルドする
 
-Windows x64 用の開発版です。Linux x86-64 から Blood 0.0.23 と Zig 0.14.1 でクロスビルドします。Docker や Go は不要です。必要なツールと照合値は [対応する Core のビルドガイド](https://github.com/sh4869221b/bloodcue-core/blob/d247fe69a5b8acda67758f35feed79e39eceaeb5/docs/BUILD.md) にあります。
+Windows x64 が対象です。Linux x86-64 から Blood 0.0.23 と Zig 0.14.1 でクロスビルドします。Docker や Go は不要です。必要なツールと照合値は [対応する Core のビルドガイド](https://github.com/sh4869221b/bloodcue-core/blob/344cef58bac0c82dd4eaae15f57783f8858b3c2d/docs/BUILD.md) にあります。
 
 ~~~bash
 set -euo pipefail
@@ -18,7 +18,7 @@ bloodcue-core/tools/ci-player.sh
 sha256sum dist/BloodCueStreamProbe.exe
 ~~~
 
-`dist/BloodCue-Stream-win-x64.zip` が通常の入口を持つ未署名の開発版です。`dist/BloodCueStreamProbe.exe` は検査専用です。既存クローンでサブモジュールがない場合は `git submodule update --init` を実行します。Core の固定コミットは `d247fe69a5b8acda67758f35feed79e39eceaeb5` です。`--remote` を使うと別のコミットになり、照合が失敗する場合があります。
+`dist/BloodCue-Stream-win-x64.zip` が通常の入口を持つ未署名の配布用ファイルです。`dist/BloodCueStreamProbe.exe` は検査専用です。既存クローンでサブモジュールがない場合は `git submodule update --init` を実行します。Core の固定コミットは `344cef58bac0c82dd4eaae15f57783f8858b3c2d` です。`--remote` を使うと別のコミットになり、照合が失敗する場合があります。
 
 ## Windows 検査
 
@@ -32,4 +32,4 @@ $ErrorActionPreference = 'Stop'
 
 Stream は FFmpeg で合成試料を再梱包した `dist/mock-hls` を使います。マニフェストは検査プログラムが読みます。外部の動画プレイヤーでは開きません。実アカウントを使う必要はありません。音声出力のある実機では 2 行目のプローブに `-RequireVoice` を指定できます。
 
-Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/d247fe69a5b8acda67758f35feed79e39eceaeb5/docs/NUCBOX.md) を使います。既存タグへの差し替え、GitHub Release や Scoop の更新は CI の処理に含めていません。
+Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/344cef58bac0c82dd4eaae15f57783f8858b3c2d/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに新しいタグ `v0.1.0` を作成し、[リリースノート](releases/v0.1.0.md) とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。
