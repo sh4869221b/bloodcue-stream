@@ -49,4 +49,4 @@ python @trial --decode
 
 音声出力がある環境では `python @trial --engine` で再生・速度・音声・弾幕を、`python @trial --journey` で合成検索結果のダブルクリック、鍵の取得時の配信期限切れと再接続、画質切り替え、ログアウト後の公開再生を検査できます。
 
-Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/344cef58bac0c82dd4eaae15f57783f8858b3c2d/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに新しいタグ `v0.1.0` を作成し、[リリースノート](releases/v0.1.0.md) とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。
+Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/344cef58bac0c82dd4eaae15f57783f8858b3c2d/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに新しいタグ `v0.1.1` を作成し、[リリースノート](releases/v0.1.1.md) とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。
