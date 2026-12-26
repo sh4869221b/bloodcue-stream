@@ -6,7 +6,7 @@ pub fn hostname(o:Origin) -> str {
     match o {.Delivery=>"delivery.domand.nicovideo.jp",.Asset=>"asset.domand.nicovideo.jp"}
 }
 @derive(Eq)
-pub struct Resource { origin:Origin, path:str, extension:str }
+pub struct Resource { origin:Origin, path:str, extension:str, key_only:bool=false }
 pub fn playlist(r:Resource) -> bool {r.extension==".m3u8"}
 
 priv fn location(origin:Origin,path:str,root:bool) -> Option<Resource> {

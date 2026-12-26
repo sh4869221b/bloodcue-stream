@@ -36,11 +36,11 @@ jobs:
           python3 bloodcue-core/tools/pin.py
       - name: Install verified build tools
         run: bloodcue-core/tools/ci-toolchain.sh
-      - name: Prepare to remux the synthetic clip
+      - name: Prepare FFmpeg and OpenSSL for synthetic HLS fixtures
         run: |
-          if ! command -v ffmpeg >/dev/null; then
+          if ! command -v ffmpeg >/dev/null || ! command -v openssl >/dev/null; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
+            sudo apt-get install -y --no-install-recommends ffmpeg openssl
           fi
       - name: Test, cross-build and inspect the Windows ZIP
         id: player
@@ -94,6 +94,16 @@ jobs:
         env:
           PROBE: ${{ needs.build.outputs.probe }}
         run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE
+      - name: Verify identity HLS with loopback-only fixtures and native Media Foundation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item -LiteralPath bloodcue-core/testdata/sync.mp4 -Destination dist/sync.mp4
+          $trial = @('tests/hls_probe.py','--exe','dist/BloodCueStreamProbe.exe','--fixture','dist/mock-hls','--identity')
+          & python @trial
+          if ($LASTEXITCODE -ne 0) { throw 'Identity HLS routing or synthetic response check failed.' }
+          & python @trial --decode
+          if ($LASTEXITCODE -ne 0) { throw 'Identity HLS video, PCM or seek failed.' }
       - name: Retain only the Windows-tested distribution for the main commit
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh

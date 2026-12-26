@@ -7,6 +7,9 @@ priv fn fixture_name(path:str) -> Option<str> {
     for name in ["init.mp4","audio.m3u8","video.m3u8","a-init.cmfa","v-init.cmfv"] {
         if path=="/fixture/$name" {return .Some(name.clone())}
     }
+    for i in 0..8 {
+        if path=="/fixture/k$i.key" {return .Some("k$i.key")}
+    }
     for i in 0..9 {
         for name in ["a$i.cmfa","v$i.cmfv"] {
             if path=="/fixture/$name" {return .Some(name.clone())}
@@ -34,6 +37,7 @@ priv fn fixture_range(bytes:[u8],range:str) -> MediaChunk fails {browse.Failure}
 priv layer Fragments.Fixture(directory:str): Fragments needs {Win} {
     fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
         let .Some(name)=fixture_name(resource.path) else {fail .Invalid}
+        if resource.key_only!=name.ends_with(".key") || (resource.key_only && range!="") {fail .Invalid}
         let data=read_bytes(join_path(directory,name),4194304,.Local) ?? fail .Invalid
         fixture_range(data,range)?
     }
@@ -41,7 +45,7 @@ priv layer Fragments.Fixture(directory:str): Fragments needs {Win} {
 
 @c_fn("bc_demo_relay")
 pub fn serve_demo(block:u64) -> u32 {
-    provide {std.Unsafe} {provide {Win,StreamNet} {
+    provide {std.Unsafe} {provide {Win,StreamNet,Cng} {
         let directory=std.bytes.to_str(input_copy(block)) ?? return 1u32
         let root=delivery.initial("https://delivery.domand.nicovideo.jp/fixture/index.m3u8") ?? return 2u32
         provide {Fragments.Fixture(directory)} {

@@ -5,8 +5,8 @@ namespace delivery
 @derive(Copy)
 pub struct Variant { video:u64,audio:u64=0,bandwidth:u64=0 }
 @derive(Copy)
-pub struct Part { index:u64, start:u64, duration:u64 }
-pub struct Rendition { independent:bool=false,init:u64=0, parts:Vec<Part>=[], duration:u64=0 }
+pub struct Part { index:u64, start:u64, duration:u64, protection:Protection=.Clear }
+pub struct Rendition { independent:bool=false,init:u64=0,init_protection:Protection=.Clear, parts:Vec<Part>=[], duration:u64=0 }
 
 priv fn route_index(t:Routes,url:str) -> Option<u64> {
     let prefix="http://${t.host}${t.prefix}"
@@ -102,26 +102,40 @@ pub fn rendition(t:Routes,text:str) -> Option<Rendition> {
     let r=Rendition {independent:independent_segments(text)}
     let duration=0u64
     let ended=false
+    let state=Declaration.Clear
+    let first:Option<u64>=.None
     for line in text.split("\n") {
         if line=="" {continue}
         if line.starts_with("#EXT-X-MAP:") {
             if r.init!=0 || ended || line.contains("BYTERANGE=") {return .None}
             r.init=route_index(t,field_value(line,"URI")?)?
             if playlist(t.items[r.init]) {return .None}
+            r.init_protection=snapshot(state,.None)?
         } else if line.starts_with("#EXTINF:") {
             if duration!=0 || r.init==0 || ended {return .None}
             duration=interval(line)?
         } else if line=="#EXT-X-ENDLIST" {
             ended=true
         } else if line.starts_with("#EXT-X-KEY:") {
-            if line!="#EXT-X-KEY:METHOD=NONE" {return .None}
+            if ended {return .None}
+            state=declaration(t,line)?
+        } else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
+            if first is .Some(_) || ended || r.parts.len()!=0 || duration!=0 {return .None}
+            let offset="#EXT-X-MEDIA-SEQUENCE:".len()
+            first=.Some(sequence_number(line[offset..line.len()].clone())?)
+        } else if line.starts_with("#EXT-X-KEY") || line.starts_with("#EXT-X-SESSION-KEY") ||
+            line.starts_with("#EXT-X-MEDIA-SEQUENCE") || line=="#EXT-X-I-FRAMES-ONLY" {
+            return .None
         } else if line.starts_with("#EXT-X-BYTERANGE:") || line=="#EXT-X-DISCONTINUITY" ||
              line.starts_with("#EXT-X-STREAM-INF:") || line=="#EXT-X-GAP" {return .None}
         else if !line.starts_with("#") {
             if ended || duration==0 || r.parts.len()>=65535 {return .None}
             let index=route_index(t,line)?
             if playlist(t.items[index]) || index==r.init {return .None}
-            r.parts.push(Part {index,start:r.duration,duration})
+            let base=first ?? 0u64
+            if base>std.u64.MAX-r.parts.len() {return .None}
+            let protection=snapshot(state,.Some(base+r.parts.len()))?
+            r.parts.push(Part {index,start:r.duration,duration,protection})
             r.duration+=duration
             if r.duration>86400000000 {return .None}
             duration=0

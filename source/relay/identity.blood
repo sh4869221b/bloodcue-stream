@@ -1,0 +1,79 @@
+namespace player
+
+/// Windows CNG does AES-CBC and PKCS#7 processing. Handles are owned by
+/// one relay, on one worker thread, and are never sent to another session.
+priv extern service Cng {
+    fn property(algorithm:u64,@ptr name:[u16],@ptr value:[u16],bytes:u32,flags:u32) -> i32 = "BCryptSetProperty"
+    fn generate(algorithm:u64,@ptr mut key:[u64],object:u64,size:u32,@ptr secret:[u8],len:u32,flags:u32) -> i32 = "BCryptGenerateSymmetricKey"
+    fn destroy(key:u64) -> i32 = "BCryptDestroyKey"
+    fn decrypt(key:u64,@ptr input:[u8],len:u32,padding:u64,@ptr mut iv:[u8],iv_len:u32,
+        @ptr mut output:[u8],capacity:u32,@ptr mut written:[u32],flags:u32) -> i32 = "BCryptDecrypt"
+}
+
+@derive(Copy)
+priv struct SessionKey { slot:u64, handle:u64 }
+priv struct IdentityKeys {
+    algorithm:u64=0
+    active:Vec<SessionKey>=[]
+}
+
+priv fn close_keys(mut keys:IdentityKeys) needs {Win,Cng} {
+    for item in keys.active {let _=Cng.destroy(item.handle)}
+    keys.active.clear()
+    if keys.algorithm!=0 {
+        let _=Win.hash_close(keys.algorithm,0)
+        keys.algorithm=0
+    }
+}
+
+priv fn open_cbc() -> u64 needs {Win,Cng} fails {browse.Failure} {
+    let handle:[u64;1]=[0]
+    if Win.hash_open(mut handle,wide("AES"),0,0)!=0 || handle[0]==0 {fail .Unavailable}
+    let mode=wide("ChainingModeCBC")
+    if Cng.property(handle[0],wide("ChainingMode"),mode,(mode.len()*2).to_u32(),0)!=0 {
+        let _=Win.hash_close(handle[0],0)
+        fail .Unavailable
+    }
+    handle[0]
+}
+
+priv fn session_key(t:delivery.Routes,slot:u64,mut keys:IdentityKeys) -> u64
+    needs {Fragments,Win,Cng} fails {browse.Failure}
+{
+    if slot==0 || slot>=t.items.len() || !t.items[slot].key_only || t.items[slot].origin!=.Delivery {fail .Invalid}
+    for item in keys.active {if item.slot==slot {return item.handle}}
+    if keys.algorithm==0 {keys.algorithm=open_cbc()?}
+    let secret=Fragments.fetch(t.items[slot],"")?
+    defer {secret.data.zeroize()}
+    if secret.manifest || secret.range!="" || secret.data.len()!=16 {fail .Invalid}
+    let handle:[u64;1]=[0]
+    // Keep only a bounded set of opaque handles for alternating audio,
+    // video and key rotations. A seek can request an evicted key again.
+    if keys.active.len()==4 {
+        let old=keys.active.remove(0) ?? fail .Invalid
+        let _=Cng.destroy(old.handle)
+    }
+    // The provider allocates and frees the key object with the key handle.
+    if Cng.generate(keys.algorithm,mut handle,0,0,secret.data,16,0)!=0 || handle[0]==0 {fail .Unavailable}
+    keys.active.push(SessionKey {slot,handle:handle[0]})
+    handle[0]
+}
+
+priv fn identity_part(t:delivery.Routes,mut keys:IdentityKeys,slot:u64,vector:[u8;16],ciphertext:[u8]) -> Vec<u8>
+    needs {Fragments,Win,Cng} fails {browse.Failure}
+{
+    if ciphertext.len()==0 || ciphertext.len()>67108864 || ciphertext.len()%16!=0 {fail .Invalid}
+    let handle=session_key(t,slot,mut keys)?
+    // BCryptDecrypt mutates the IV. Restart CBC from the immutable playlist
+    // value on every segment and every random-access read.
+    let iv=vector
+    let n=ciphertext.len().to_u32()
+    let bytes=Vec.filled<u8>(ciphertext.len(),0)
+    errdefer {bytes.zeroize()}
+    let written:[u32;1]=[0]
+    let block_padding=1u32
+    if Cng.decrypt(handle,ciphertext,n,0,mut iv,16,mut bytes,n,mut written,block_padding)!=0 ||
+        written[0]==0 || written[0]>=n || n-written[0]>16 {fail .Invalid}
+    bytes.truncate_zeroize(written[0].to_u64())
+    move bytes
+}

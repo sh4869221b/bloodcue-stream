@@ -1,14 +1,16 @@
 namespace player
 
+priv const PROBE_ROUTES:bool=true
+
 /// Replace the network at its last outbound boundary. All metadata,
 /// scope decisions, request headers and relay responses are produced
 /// by the same functions as the portable executable.
-priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,post:bool)
+priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,operation:MediaOperation)
     -> MediaReply needs {Win,StreamNet} fails {HttpFailure}
 {
     check_request(session)?
     if env("BLOODCUE_PROFILE_STEP")!="play" {fail .Cancelled}
-    if post {
+    if operation==.Grant {
         if request.host!=browse.API || !extra.contains("X-Access-Right-Key: synthetic-access\r\n") || accept_range {fail .Status(403)}
         if request.path=="/v1/watch/sm10/access-rights/hls?actionTrackId=synthetic-track" {
             log("journey=permit-unauthorized")
@@ -42,6 +44,9 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
             (!request.path.ends_with(".cmfv") && !request.path.ends_with(".cmfa")) {fail .Status(403)}
     } else {fail .Status(403)}
     let .Some(name)=fixture_name(request.path) else {fail .Status(404)}
+    if (operation==.Identity)!=name.ends_with(".key") {fail .Partial}
+    if operation==.Identity && (request.host!=delivery.hostname(.Delivery) || request.limit!=16 ||
+        extra!="Cookie: domand_bid=fake-delivery\r\n" || accept_range) {fail .Status(403)}
     let range=""
     if accept_range {
         for line in extra.split("\r\n") {
@@ -51,6 +56,13 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
     }
     let dir=env("BLOODCUE_TEST_DIR")
     if !basename(dir).starts_with("BloodCueStreamProbe-Hls-") {fail .Cancelled}
+    if operation==.Identity {
+        if env("BLOODCUE_EXPIRE_KEY")=="1" && atomic_write(join_path(dir,"expired-test-key"),"expired",.Create) {
+            log("journey=expired-key-grant")
+            fail .Status(410)
+        }
+        log("journey=identity-session")
+    }
     if name=="index.m3u8" && normal_dir(join_path(dir,"refuse-once"),false) &&
         atomic_write(join_path(dir,"expired-test-url"),"expired",.Create) {
         log("journey=expired-media-url")

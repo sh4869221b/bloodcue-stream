@@ -104,8 +104,7 @@ priv fn parse_init(data:[u8],split:bool,sound:bool) -> Option<Header> {
     .Some(move out)
 }
 
-@derive(Copy)
-pub struct Group { video:u64,first:u64,end:u64,offset:u64=0,size:u64=0 }
+pub struct Group { video:u64,protection:Protection=.Clear,first:u64,end:u64,offset:u64=0,size:u64=0 }
 pub struct Movie {
     prefix:Vec<u8>=[]
     groups:Vec<Group>=[]

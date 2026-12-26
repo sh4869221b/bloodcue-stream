@@ -8,24 +8,38 @@ pub struct Routes {
     items:Vec<Resource>=[]
     by_uri:Map<str,u64>=Map.new()
     bytes:u64=0
+    keyed:bool=false
 }
 pub fn target(t:Routes,i:u64) -> str {
-    if i>=t.items.len() {return ""}
+    if i>=t.items.len() || t.items[i].key_only {return ""}
     "${t.prefix}$i${t.items[i].extension}"
 }
-pub fn link(t:Routes,i:u64) -> str {"http://${t.host}${target(t,i)}"}
+pub fn link(t:Routes,i:u64) -> str {
+    let path=target(t,i)
+    if path=="" {""} else {"http://${t.host}$path"}
+}
+// Keys occupy private slots. No local HTTP path names a key, including
+// when two playlists share the same URI or a decoder guesses its index.
+priv fn reference(t:Routes,i:u64) -> str {
+    if t.items[i].key_only {"key-$i"} else {link(t,i)}
+}
 priv fn register(mut t:Routes,r:Resource) -> Option<str> {
     let url="${hostname(r.origin)}${r.path}"
-    if t.by_uri.get_view(url) is .Some(k) {return .Some(link(t,k.to_owned()))}
+    if t.by_uri.get_view(url) is .Some(k) {
+        let i=k.to_owned()
+        if t.items[i].key_only!=r.key_only {return .None}
+        return .Some(reference(t,i))
+    }
     if t.items.len()>=65536 || t.bytes+url.len()>16777216 {return .None}
     let i=t.items.len()
     t.bytes+=url.len()
     t.by_uri.insert(url,i)
     t.items.push(r.clone())
-    .Some(link(t,i))
+    if r.key_only {t.keyed=true}
+    .Some(reference(t,i))
 }
 pub fn routes(root:Resource,port:u64,key:str) -> Option<Routes> {
-    if root.origin!=.Delivery || !playlist(root) || port==0 || port>65535 || key.len()!=48 {return .None}
+    if root.origin!=.Delivery || root.key_only || !playlist(root) || port==0 || port>65535 || key.len()!=48 {return .None}
     for c in key.chars() {if !(c>=48 && c<=57) && !(c>=97 && c<=102) {return .None}}
     let t=Routes {host:"127.0.0.1:$port",prefix:"/$key/"}
     let _=register(mut t,root)?
@@ -51,6 +65,10 @@ priv fn attribute(mut t:Routes,base:Resource,line:str) -> Option<str> {
     let tail=rest[end..rest.len()].clone()
     if head.contains("://") || tail.contains("://") || std.text.ascii_lower_str(tail).contains("uri") {return .None}
     let resource=resolve(base,rest[0..end].clone())?
+    if line.starts_with("#EXT-X-KEY:") {
+        if resource.origin!=.Delivery || playlist(resource) {return .None}
+        resource.key_only=true
+    }
     let path=register(mut t,resource)?
     .Some("$head$path$tail")
 }

@@ -1,10 +1,13 @@
 namespace player
 
+priv const PROBE_ROUTES:bool=false
+
 /// The only outbound media transport. The separate diagnostic binary
 /// supplies a deterministic signed fixture in place of this function.
-priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,post:bool)
+priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,operation:MediaOperation)
     -> MediaReply needs {Win,StreamNet} fails {HttpFailure}
 {
+    let post=operation==.Grant
     let conn=Win.connect(session.handle,wide(request.host),443,0)
     if conn==0 {fail native_http_failure(.Connect)}
     defer {let _=Win.close(conn)}
@@ -18,6 +21,10 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
     if Win.send(req,wide("$REQUEST_HEADERS$extra"),0xffffffff,payload,size,size,0)==0 {fail native_http_failure(.Send)}
     check_request(session)?
     if Win.receive(req,0)==0 {fail native_http_failure(.Receive)}
+    if operation==.Identity {
+        let secret=read_identity(session,req)?
+        return .Chunk(MediaChunk {data:move secret})
+    }
     let value:[u32;1]=[0]
     let n:[u32;1]=[4]
     if Win.headers(req,0x20000013,0,mut value,mut n,0)==0 {fail native_http_failure(.Headers)}

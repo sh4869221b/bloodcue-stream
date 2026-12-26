@@ -3,6 +3,8 @@ namespace player
 priv fn stream_probe() -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     let q=launch() ?? return 1u8
     if !q.explicit || !basename(parent_dir(q.profile)).starts_with("BloodCueStreamProbe-") || !q.demo {return 1u8}
+    let fixture_port=env("BLOODCUE_IDENTITY_PORT")
+    if fixture_port!="" {return probe_identity(fixture_port)}
     if env("BLOODCUE_RELAY")=="1" {return probe_relay(q)}
     if Win.dpi_context(-4)==0 {let _=Win.dpi()}
     if Win.co(0,2)<0 {return 2u8}

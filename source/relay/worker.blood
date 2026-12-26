@@ -34,7 +34,7 @@ priv fn relay_state(job:Job) -> Option<RelayState> needs {Win,std.Unsafe} {
     .None
 }
 
-priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64) needs {Win,StreamNet,Fragments,std.Unsafe} fails {browse.Failure} {
+priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64) needs {Win,StreamNet,Fragments,Cng,std.Unsafe} fails {browse.Failure} {
     let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
     let secret=random_job_key()
     if secret.len()!=64 {fail .Network}
@@ -47,7 +47,7 @@ priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64) needs {Win,Str
     let .Some(port)=listen_local(fd) else {fail .Network}
     let .Some(t)=delivery.routes(root,port,secret[0..48].clone()) else {fail .Invalid}
     let relay=MovieRelay {}
-    defer {close_transfers(relay.clients)}
+    defer {close_transfers(relay.clients);close_keys(mut relay.keys)}
     publish_relay(block,.Ready(delivery.link(t,0)))
     while !cancelled(cancel) {
         // WSAPOLLFD = SOCKET, POLLRDNORM, revents, alignment padding.
@@ -68,7 +68,7 @@ priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64) needs {Win,Str
 
 @c_fn("bc_relay")
 pub fn relay_worker(block:u64) -> u32 {
-    provide {std.Unsafe} {provide {Win,StreamNet} {
+    provide {std.Unsafe} {provide {Win,StreamNet,Cng} {
         if (try stream_worker(block)) is .Err(err) {
             publish_relay(block,.Failed(err))
             return 1u32
