@@ -46,18 +46,21 @@ priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64) needs {Win,Str
     defer {let _=StreamNet.close(fd)}
     let .Some(port)=listen_local(fd) else {fail .Network}
     let .Some(t)=delivery.routes(root,port,secret[0..48].clone()) else {fail .Invalid}
+    let relay=MovieRelay {}
+    defer {close_transfers(relay.clients)}
     publish_relay(block,.Ready(delivery.link(t,0)))
     while !cancelled(cancel) {
         // WSAPOLLFD = SOCKET, POLLRDNORM, revents, alignment padding.
         let fields:[u64;2]=[fd,256]
-        let ready=StreamNet.poll(mut fields,1,60)
+        let sent=pump_clients(t,mut relay,cancel,notice)
+        let ready=StreamNet.poll(mut fields,1,if sent {0} else {20})
         if ready<0 {return}
         if ready==0 {continue}
         if (fields[1]&0x1000000)==0 {return}
         // Keep serving the incumbent reader until its replacement is
         // committed or cancelled. A refused segment need not invalidate
         // every other segment, the account or the already queued samples.
-        if (try serve_peer(fd,cancel,mut t)) is .Err(.Refused) && notice!=0 {
+        if (try serve_peer(fd,cancel,mut t,mut relay)) is .Err(.Refused) && notice!=0 {
             let _=Win.signal(notice)
         }
     }

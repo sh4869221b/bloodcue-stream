@@ -1,6 +1,6 @@
 namespace delivery
 
-pub struct Read { index:u64, head:bool, range:str }
+pub struct Read { index:u64, head:bool, range:str, movie:bool=false }
 priv fn decimal(s:str) -> Option<u64> {
     if s=="" || s.len()>18 || !bloodcue.digits(s) {return .None}
     .Some(std.text.parse_u64(s) ?? return .None)
@@ -32,10 +32,11 @@ pub fn authorize(t:Routes,header:str) -> Option<Read> {
     if req.len()!=3 || (req[0]!="GET" && req[0]!="HEAD") ||
         (req[2]!="HTTP/1.1" && req[2]!="HTTP/1.0") || !req[1].starts_with(t.prefix) {return .None}
     let path=req[1]
+    let original=path=="${t.prefix}index.m3u8"
     let dot=path.rfind(".") ?? return .None
     if dot<=t.prefix.len() {return .None}
-    let idx=decimal(path[t.prefix.len()..dot].clone())?
-    if idx>=t.items.len() || target(t,idx)!=path {return .None}
+    let idx=if original {0u64} else {decimal(path[t.prefix.len()..dot].clone())?}
+    if idx>=t.items.len() || (!original && target(t,idx)!=path) {return .None}
     let host=false
     let range=""
     for i in 1..lines.len() {
@@ -63,8 +64,11 @@ pub fn authorize(t:Routes,header:str) -> Option<Read> {
         }
     }
     if !host {return .None}
-    if playlist(t.items[idx]) {range=""}
-    .Some(Read {index:idx,head:req[0]=="HEAD",range})
+    // The initial capability exposes the indexed movie. The explicit
+    // playlist route keeps the original HLS response and range policy.
+    let movie=idx==0 && !original
+    if !movie && playlist(t.items[idx]) {range=""}
+    .Some(Read {index:idx,head:req[0]=="HEAD",range,movie})
 }
 
 /// An nvapi response cannot set host-only cookies on delivery.domand.
@@ -91,4 +95,21 @@ pub fn set_bid(header:str,path:str) -> Option<str> {
         } else if lower.starts_with("max-age=") && (decimal(lower[8..lower.len()].clone()) ?? 0)==0 {return .None}
     }
     if scope && matched {.Some(value)} else {.None}
+}
+
+@derive(Copy)
+pub struct Slice { start:u64,end:u64 }
+
+/// Return half-open byte offsets. Unknown units and multi-ranges have
+/// already been rejected at the request boundary.
+pub fn movie_range(raw:str,size:u64) -> Option<Slice> {
+    if size==0 {return .None}
+    if raw=="" {return .Some(Slice {start:0,end:size})}
+    if !valid_range(raw) {return .None}
+    let pair=raw[6..raw.len()].clone().split("-")
+    if pair[0]=="" {return .Some(Slice {start:size-std.num.min(size,decimal(pair[1])?),end:size})}
+    let start=decimal(pair[0])?
+    if start>=size {return .None}
+    let end=if pair[1]=="" {size} else {std.num.min(size,decimal(pair[1])?+1)}
+    .Some(Slice {start,end})
 }

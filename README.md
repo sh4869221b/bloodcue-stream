@@ -10,6 +10,8 @@
 
 `delivery` は視聴許可の応答と HLS の参照先を検査します。`source/relay` はセッション単位のループバックで Media Foundation にデータを供給します。対応する配信形式と正規の視聴権限が必要です。他のプレイヤーや隠しブラウザーを起動する経路はありません。保存先は `%LOCALAPPDATA%\BloodCueStream` です。
 
+配信は、初期化セグメント付きの非暗号化 fMP4 / CMAF 形式の HLS オンデマンド動画に対応します。別音声の AAC は映像と同じ時間軸で扱います。自動設定では許可された先頭の配信候補を使います。暗号化、ライブ、バイト範囲指定のプレイリストや不連続な配信は対象外です。
+
 ## インストール
 
 [配布ページ](https://github.com/sh4869221b/bloodcue-stream/releases/tag/v0.1.0) の `BloodCue-Stream-win-x64.zip` と `SHA256SUMS.txt` を照合して新しいフォルダーに展開します。[Scoop バケット](https://github.com/sh4869221b/scoop-bucket) に登録後は `scoop install sh4869221b/bloodcue-stream` でも導入できます。Local とは別の設定とログイン状態を使います。

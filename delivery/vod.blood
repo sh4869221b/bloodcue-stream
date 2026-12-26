@@ -1,0 +1,123 @@
+namespace delivery
+
+/// A presentation only holds opaque route indices. A reference from the
+/// playlist must already have passed rewrite(), including its origin checks.
+@derive(Copy)
+pub struct Variant { video:u64,audio:u64=0,bandwidth:u64=0 }
+@derive(Copy)
+pub struct Part { index:u64, start:u64, duration:u64 }
+pub struct Rendition { init:u64=0, parts:Vec<Part>=[], duration:u64=0 }
+
+priv fn route_index(t:Routes,url:str) -> Option<u64> {
+    let prefix="http://${t.host}${t.prefix}"
+    if !url.starts_with(prefix) {return .None}
+    let dot=url.rfind(".") ?? return .None
+    if dot<=prefix.len() {return .None}
+    let i=decimal(url[prefix.len()..dot].clone())?
+    if i>=t.items.len() || link(t,i)!=url {return .None}
+    .Some(i)
+}
+
+priv fn field_value(line:str,name:str) -> Option<str> {
+    let at=line.find(":") ?? return .None
+    let i=at+1
+    while i<line.len() {
+        let key=i
+        while i<line.len() && line.byte(i)!='=' {i+=1}
+        if i==line.len() {return .None}
+        let found=line[key..i]==name
+        i+=1
+        let quoted=i<line.len() && line.byte(i)=='"'
+        if quoted {i+=1}
+        let first=i
+        while i<line.len() && (if quoted {line.byte(i)!='"'} else {line.byte(i)!=','}) {i+=1}
+        if quoted && i==line.len() {return .None}
+        if found {return .Some(line[first..i].clone())}
+        if quoted {i+=1}
+        if i==line.len() || line.byte(i)!=',' {return .None}
+        i+=1
+    }
+    .None
+}
+
+/// The permit already limits the variants for Economy and Highest. For
+/// Auto, follow the service's primary variant and its matching audio group.
+pub fn variant(t:Routes,text:str) -> Option<Variant> {
+    let info=""
+    let lines=text.split("\n")
+    let video=0u64
+    for line in lines {
+        if line.starts_with("#EXT-X-SESSION-KEY:") {return .None}
+        if line.starts_with("#EXT-X-STREAM-INF:") && info=="" {info=line.clone();continue}
+        if info!="" && video==0 && line!="" && !line.starts_with("#") {
+            video=route_index(t,line)?
+            if !playlist(t.items[video]) {return .None}
+        }
+    }
+    if info=="" {return .Some(Variant {video:0})}
+    if video==0 {return .None}
+    let bandwidth=decimal(field_value(info,"BANDWIDTH") ?? "") ?? return .None
+    if bandwidth==0 || bandwidth>1000000000 {return .None}
+    let result=Variant {video,bandwidth}
+    let .Some(group)=field_value(info,"AUDIO") else {return .Some(result)}
+    for line in lines {
+        if !line.starts_with("#EXT-X-MEDIA:") || (field_value(line,"TYPE") ?? "")!="AUDIO" ||
+            (field_value(line,"GROUP-ID") ?? "")!=group {continue}
+        let .Some(uri)=field_value(line,"URI") else {return .Some(result)}
+        let audio=route_index(t,uri)?
+        if !playlist(t.items[audio]) || audio==video {return .None}
+        if result.audio==0 {result.audio=audio}
+        if (field_value(line,"DEFAULT") ?? "")=="YES" {result.audio=audio;break}
+    }
+    if result.audio==0 {return .None}
+    .Some(result)
+}
+
+/// Parse EXTINF into microseconds with no floating point rounding drift.
+priv fn interval(line:str) -> Option<u64> {
+    let end=line.find(",") ?? line.len()
+    if end<=8 {return .None}
+    let parts=line[8..end].clone().split(".")
+    if parts.len()>2 || parts[0].len()>3 {return .None}
+    let us=decimal(parts[0])?*1000000
+    if parts.len()==2 {
+        if parts[1].len()>12 || parts[1]=="" || !bloodcue.digits(parts[1]) {return .None}
+        let frac="${parts[1]}000000"
+        us+=decimal(frac[0..6].clone())?
+    }
+    if us==0 || us>120000000 {return .None}
+    .Some(us)
+}
+
+pub fn rendition(t:Routes,text:str) -> Option<Rendition> {
+    let r=Rendition {}
+    let duration=0u64
+    let ended=false
+    for line in text.split("\n") {
+        if line=="" {continue}
+        if line.starts_with("#EXT-X-MAP:") {
+            if r.init!=0 || ended || line.contains("BYTERANGE=") {return .None}
+            r.init=route_index(t,field_value(line,"URI")?)?
+            if playlist(t.items[r.init]) {return .None}
+        } else if line.starts_with("#EXTINF:") {
+            if duration!=0 || r.init==0 || ended {return .None}
+            duration=interval(line)?
+        } else if line=="#EXT-X-ENDLIST" {
+            ended=true
+        } else if line.starts_with("#EXT-X-KEY:") {
+            if line!="#EXT-X-KEY:METHOD=NONE" {return .None}
+        } else if line.starts_with("#EXT-X-BYTERANGE:") || line=="#EXT-X-DISCONTINUITY" ||
+             line.starts_with("#EXT-X-STREAM-INF:") || line=="#EXT-X-GAP" {return .None}
+        else if !line.starts_with("#") {
+            if ended || duration==0 || r.parts.len()>=65535 {return .None}
+            let index=route_index(t,line)?
+            if playlist(t.items[index]) || index==r.init {return .None}
+            r.parts.push(Part {index,start:r.duration,duration})
+            r.duration+=duration
+            if r.duration>86400000000 {return .None}
+            duration=0
+        }
+    }
+    if !ended || r.parts.len()==0 || duration!=0 {return .None}
+    .Some(move r)
+}

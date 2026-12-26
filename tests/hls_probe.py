@@ -79,7 +79,7 @@ def verify(url, media: Path, separate=False):
     base = urlsplit(url)
     assert base.scheme == "http" and base.hostname == "127.0.0.1" and base.port
     assert re.fullmatch(r"/[a-f0-9]{48}/0\.m3u8", base.path)
-    links = manifest(base, base.path)
+    links = manifest(base, base.path.removesuffix("0.m3u8") + "index.m3u8")
     if separate:
         assert len(links) == 2 and len(set(links)) == 2
         master = links
@@ -111,7 +111,14 @@ def verify(url, media: Path, separate=False):
             ("GET", base.path + "?upstream=x", {}), ("GET", base.path, {"Host": "example.invalid"}),
             ("GET", base.path, {"Range": "bytes=3-2"}), ("GET", "/missing", {})]:
         assert get(base, path, method, headers)[0] == 404
-    assert get(base, base.path)[0] == 200
+    status, headers, body = get(base, base.path, "HEAD")
+    assert status == 200 and not body and headers.get_content_type() == "video/mp4"
+    total = int(headers["Content-Length"])
+    status, headers, body = get(base, base.path, headers={"Range": "bytes=0-511"})
+    assert status == 206 and body[4:8] == b"ftyp" and b"moov" in body
+    assert headers["Content-Range"] == f"bytes 0-511/{total}"
+    assert get(base, base.path, headers={"Range": "bytes=-16"})[2] == bytes(16)
+    assert get(base, base.path, headers={"Range": f"bytes={total}-"})[0] == 416
     count = len(names)
     print(f"relay=verified manifest={3 if separate else 1} init={2 if separate else 1} "
           f"fragments={count - (2 if separate else 1)} head={count} ranges={2*count} refused=6")
