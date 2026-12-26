@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hls_identity
 import http.client
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 
-def fixture(dest: Path) -> None:
+def fixture(dest: Path, identity=False) -> None:
     dest.mkdir(parents=True, exist_ok=False)
     clip = Path(__file__).resolve().parents[1] / "bloodcue-core/testdata/sync.mp4"
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(clip), "-c", "copy",
@@ -47,6 +48,8 @@ def fixture(dest: Path) -> None:
         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="Japanese",LANGUAGE="ja",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n'
         '#EXT-X-STREAM-INF:BANDWIDTH=820000,RESOLUTION=480x270,FRAME-RATE=60.000,CODECS="avc1.64001E,mp4a.40.2",AUDIO="sound"\n'
         'video.m3u8\n', encoding="utf-8")
+    if identity:
+        hls_identity.generate(split)
 
 
 def get(base, path, method="GET", headers=None):
@@ -124,7 +127,8 @@ def verify(url, media: Path, separate=False):
           f"fragments={count - (2 if separate else 1)} head={count} ranges={2*count} refused=6")
 
 
-def launch(args):
+def launch(args, control=False):
+    result = None
     windows = os.name == "nt"
     drive = None if windows else Path(os.environ["WINEPREFIX"]) / "drive_c"
     with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-", dir=drive) as d:
@@ -132,8 +136,12 @@ def launch(args):
         media = directory / "mock-hls"
         source = args.fixture or (directory / "inputs")
         if not args.fixture:
-            fixture(source)
-        shutil.copytree(source / "split" if args.split else source, media, ignore=shutil.ignore_patterns("split"))
+            fixture(source, args.identity)
+        protected = args.identity and not control
+        origin = source / "identity" if protected else source / "split" if args.split else source
+        shutil.copytree(origin, media, ignore=shutil.ignore_patterns("split", "identity"))
+        if protected:
+            hls_identity.install_keys(media)
         profile = directory / "BloodCueStream"
         ready = profile / "relay.txt"
         path = str(directory) if windows else "C:\\" + directory.name
@@ -147,6 +155,8 @@ def launch(args):
             env["BLOOD_POC_SPEED"] = args.whole
         if args.journey:
             env.update(BLOODCUE_PROFILE_STEP="play", BLOODCUE_TEST_DIR=path)
+            if protected:
+                env["BLOODCUE_EXPIRE_KEY"] = "1"
         if args.engine and not windows and "127.0.0.1" in env.get("no_proxy", "").split(","):
             # Wine WinINet expects semicolons, while GStreamer reads
             # commas. Keep 127.0.0.1 covered by the existing local-only
@@ -172,6 +182,8 @@ def launch(args):
                             "journey=public-playback-no-webview", "journey=native-signed-row-public-thumbnail", "journey=anonymous-labels", "journey=signed-search", "journey=automatic", "journey=double-click-native-stream-audio-comments",
                             "journey=economy", "journey=quality-position-voice-comments", "journey=high-refused",
                             "journey=quality-rejected-kept-old-playback", "journey=logout-stopped-stream-no-browser"}
+                if protected:
+                    required.update({"journey=expired-key-grant", "journey=identity-session"})
             if completed.returncode or not required.issubset(status) or "engine=unavailable-preserved-reader-voice-surface" in status:
                 raise RuntimeError(f"Streaming probe incomplete, status {completed.returncode}")
             return
@@ -183,7 +195,12 @@ def launch(args):
             if not ready.exists():
                 raise RuntimeError(f"Relay not ready. Probe status {proc.poll()}")
             url = ready.read_text(encoding="utf-8")
-            verify(url, media, args.split)
+            if control:
+                result = hls_identity.read_movie(get, urlsplit(url))
+            elif protected:
+                result = hls_identity.verify_protected(get, url, media)
+            else:
+                verify(url, media, args.split)
         finally:
             if proc.poll() is None and profile.exists():
                 (profile / "stop.txt").write_bytes(b"1")
@@ -196,12 +213,14 @@ def launch(args):
         if rc:
             raise RuntimeError(f"Probe failed with {rc}")
         print("relay=joined")
+    return result
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--generate", type=Path, help="Remux the built-in synthetic clip and exit")
     p.add_argument("--exe", type=Path)
+    p.add_argument("--identity", action="store_true", help="Run the synthetic AES-128 identity fixture")
     p.add_argument("--split", action="store_true", help="Use separate video and audio playlists with CMAF assets")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--decode", action="store_true", help="Decode and seek both streams without using an audio endpoint")
@@ -211,8 +230,17 @@ if __name__ == "__main__":
     p.add_argument("--fixture", type=Path)
     opts = p.parse_args()
     if opts.generate:
-        fixture(opts.generate.resolve())
+        fixture(opts.generate.resolve(), identity=True)
     elif opts.exe:
-        launch(opts)
+        if opts.identity:
+            opts.split = True
+        if opts.identity and not (opts.engine or opts.journey or opts.decode or opts.whole):
+            hls_identity.check_reader(opts.exe.resolve())
+            reference = launch(opts, control=True)
+            protected = launch(opts)
+            assert reference and protected == reference
+            print("identity=matches-clear-movie")
+        else:
+            launch(opts)
     else:
         p.error("provide --exe or --generate")

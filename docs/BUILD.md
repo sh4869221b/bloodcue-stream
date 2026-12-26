@@ -20,6 +20,8 @@ sha256sum dist/BloodCueStreamProbe.exe
 
 `dist/BloodCue-Stream-win-x64.zip` が通常の入口を持つ未署名の配布用ファイルです。`dist/BloodCueStreamProbe.exe` は検査専用です。既存クローンでサブモジュールがない場合は `git submodule update --init` を実行します。Core の固定コミットは `344cef58bac0c82dd4eaae15f57783f8858b3c2d` です。`--remote` を使うと別のコミットになり、照合が失敗する場合があります。
 
+テスト用 HLS の生成には FFmpeg と OpenSSL のコマンドが必要です。Linux で同梱の合成動画を分割し、暗号化した比較用データも生成します。アプリの実行にはこの 2 つのコマンドは不要です。
+
 ## Windows 検査
 
 同じコミットと Core を取得した専用の Windows x64 検証用ディレクトリに Linux で作った `dist` を移します。PowerShell 7 の `$zipHash` と `$probeHash` には Linux で確認した SHA-256 を小文字で渡します。
@@ -31,5 +33,20 @@ $ErrorActionPreference = 'Stop'
 ~~~
 
 Stream は FFmpeg で合成試料を再梱包した `dist/mock-hls` を使います。マニフェストは検査プログラムが読みます。外部の動画プレイヤーでは開きません。実アカウントを使う必要はありません。音声出力のある実機では 2 行目のプローブに `-RequireVoice` を指定できます。
+
+### AES-128 の合成配信テスト
+
+以下のテストでは一時プロファイルを使います。検査用 EXE の隣に同梱の合成動画を置いてください。テスト鍵はダミーの固定値です。外部配信への通信や実際のログインは行いません。
+
+~~~powershell
+Copy-Item -LiteralPath bloodcue-core/testdata/sync.mp4 -Destination dist/sync.mp4
+$trial = @('tests/hls_probe.py', '--exe', 'dist/BloodCueStreamProbe.exe', '--fixture', 'dist/mock-hls', '--identity')
+python @trial
+python @trial --decode
+~~~
+
+最初のコマンドはローカル HTTP で鍵の長さ・途中切断・権限エラー・キャンセルを確認し、再生用の動画データを非暗号化版とバイト単位で照合します。次のコマンドでは Media Foundation が映像と PCM 音声を読み、両方をシークします。
+
+音声出力がある環境では `python @trial --engine` で再生・速度・音声・弾幕を、`python @trial --journey` で合成検索結果のダブルクリック、鍵の取得時の配信期限切れと再接続、画質切り替え、ログアウト後の公開再生を検査できます。
 
 Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/344cef58bac0c82dd4eaae15f57783f8858b3c2d/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに新しいタグ `v0.1.0` を作成し、[リリースノート](releases/v0.1.0.md) とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。
