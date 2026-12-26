@@ -28,7 +28,7 @@ priv fn seek_plan(video:[Part],audio:[Part]) -> Option<SeekPlan> {
             j+=1
         }
         if j-first>32 {return .None}
-        plan.groups.push(Group {video:part.index,first,end:j})
+        plan.groups.push(Group {video:part.index,protection:part.protection,first,end:j})
         if !last && sound_end>cut {continue}
         if cut<=base || cut-base>0xffffffff {return .None}
         plan.spans.push(SeekSpan {slots:i+1-from,duration:cut-base})

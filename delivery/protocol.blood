@@ -36,7 +36,7 @@ pub fn authorize(t:Routes,header:str) -> Option<Read> {
     let dot=path.rfind(".") ?? return .None
     if dot<=t.prefix.len() {return .None}
     let idx=if original {0u64} else {decimal(path[t.prefix.len()..dot].clone())?}
-    if idx>=t.items.len() || (!original && target(t,idx)!=path) {return .None}
+    if idx>=t.items.len() || t.items[idx].key_only || (!original && target(t,idx)!=path) {return .None}
     let host=false
     let range=""
     for i in 1..lines.len() {

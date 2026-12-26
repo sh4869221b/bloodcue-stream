@@ -1,0 +1,87 @@
+namespace delivery
+
+priv const MAP:str="#EXT-X-MAP:URI=\"init.mp4\"\n"
+priv const CLIP:str="#EXTINF:2.000000,\npart.m4s\n"
+priv const IDENTITY:str="#EXT-X-KEY:METHOD=AES-128,URI=\"/fixture/first?x=1,2\"\n"
+priv const RESET:str="#EXT-X-KEY:METHOD=NONE\n"
+
+priv fn sample_rendition(doc:str) -> Option<Rendition> {
+    let root=initial(TEST_ROOT)?
+    let t=routes(root,45300,TEST_KEY)?
+    let raw=rewrite(mut t,root,"#EXTM3U\n$doc#EXT-X-ENDLIST\n")?
+    rendition(t,raw)
+}
+
+test "AES identity state follows each segment across rotation, a clear interval and a seek" {
+    let rotated="#EXT-X-KEY:URI=\"second\",KEYFORMAT=\"identity\",METHOD=AES-128,IV=0XabC,KEYFORMATVERSIONS=\"1/2\"\n"
+    let doc="#EXT-X-MEDIA-SEQUENCE:255\n$MAP$IDENTITY$CLIP$CLIP$rotated$CLIP$RESET$CLIP$IDENTITY$CLIP"
+    let r=sample_rendition(doc).get()?
+    assert r.parts.len()==5 && r.init_protection==.Clear
+    assert r.parts[0].index==r.parts[4].index
+    assert r.parts[0].protection==.Identity {slot:2,iv:sequence_iv(255)}
+    assert std.enc.hex_str(sequence_iv(256))=="00000000000000000000000000000100"
+    assert r.parts[1].protection==.Identity {slot:2,iv:sequence_iv(256)}
+    assert r.parts[2].protection==.Identity {slot:4,iv:sequence_iv(0xabc)}
+    assert r.parts[3].protection==.Clear
+    assert r.parts[4].protection==.Identity {slot:2,iv:sequence_iv(259)}
+    let plan=seek_plan(r.parts,[]).get()?
+    for i in 0..5 {assert plan.groups[i].protection==r.parts[i].protection}
+}
+
+test "an encrypted map needs an explicit IV, later declarations do not change it" {
+    let attrs="#EXT-X-KEY:IV=0x81a233445566778899AABBCCDDEEFF00,URI=\"first\",METHOD=AES-128\n"
+    let r=sample_rendition("$attrs$MAP$RESET$CLIP").get()?
+    let .Identity {slot,iv}=r.init_protection else {assert false;return}
+    assert slot==1 && std.enc.hex_str(iv)=="81a233445566778899aabbccddeeff00"
+    assert r.parts[0].protection==.Clear
+    assert sample_rendition("$IDENTITY$MAP$CLIP") is .None
+    let unchanged=sample_rendition("$attrs$MAP$CLIP$CLIP").get()?
+    assert unchanged.parts[0].protection==unchanged.init_protection
+    assert unchanged.parts[1].protection==unchanged.init_protection
+    let outside=sample_rendition("$MAP$IDENTITY$CLIP").get()?
+    assert outside.init_protection==.Clear && outside.parts[0].protection==.Identity {slot:2,iv:sequence_iv(0)}
+}
+
+test "only unambiguous identity declarations are playable" {
+    for tag in [
+        "METHOD=AES-128", "URI=\"k\"", "METHOD=NONE,URI=\"k\"", "METHOD=SAMPLE-AES,URI=\"k\"",
+        "METHOD=AES-128,URI=\"k\",KEYFORMAT=\"not-identity\"",
+        "METHOD=AES-128,URI=\"k\",KEYFORMATVERSIONS=\"2\"",
+        "METHOD=AES-128,URI=\"k\",KEYFORMATVERSIONS=\"1//2\"",
+        "METHOD=AES-128,URI=\"k\",KEYFORMAT=identity",
+        "METHOD=AES-128,URI=\"k\",IV=0x1234567890abcdef1234567890abcdef0",
+        "METHOD=AES-128,URI=\"k\",IV=1234", "METHOD=AES-128,URI=\"k\",IV=0x",
+        "METHOD=AES-128,URI=\"k\",IV=0xg", "METHOD=AES-128,URI=\"k\",IV=0x1,IV=0x2",
+        "METHOD=AES-128,METHOD=NONE,URI=\"k\"", "METHOD=AES-128,URI=\"k\",URI=\"other\"",
+        "METHOD=AES-128,URI=\"https://asset.domand.nicovideo.jp/foo.cmfa\"",
+        "METHOD=AES-128,URI=\"https://outside.invalid/k\"", "METHOD=AES-128,URI=\"file:///k\"",
+        "METHOD=AES-128,URI=\"init.mp4\"", "METHOD=AES-128,URI=\"part.m4s\"",
+        "METHOD=AES-128,URI=\"list.m3u8\"", "METHOD=AES-128,URI=\"k\",OTHER=yes"
+    ] {
+        assert sample_rendition("$MAP#EXT-X-KEY:$tag\n$CLIP") is .None
+    }
+    for tag in ["#EXT-X-I-FRAMES-ONLY","#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI=\"key\"",
+                "#EXT-X-KEY","#EXT-X-MEDIA-SEQUENCE:-1","#EXT-X-MEDIA-SEQUENCE:18446744073709551616"] {
+        assert sample_rendition("$MAP$tag\n$CLIP") is .None
+    }
+}
+
+test "sequence numbers are unsigned 64 bit and cannot repeat or wrap" {
+    let last="#EXT-X-MEDIA-SEQUENCE:18446744073709551615\n"
+    let r=sample_rendition("$last$MAP$IDENTITY$CLIP").get()?
+    assert r.parts[0].protection==.Identity {slot:2,iv:sequence_iv(std.u64.MAX)}
+    assert std.enc.hex_str(sequence_iv(std.u64.MAX))=="0000000000000000ffffffffffffffff"
+    for doc in ["$last$last$MAP$CLIP","$MAP$CLIP$last","$last$MAP$IDENTITY$CLIP$CLIP"] {
+        assert sample_rendition(doc) is .None
+    }
+}
+
+test "even a guessed loopback index is never an identity key endpoint" {
+    let root=initial(TEST_ROOT).get()?
+    let t=routes(root,45300,TEST_KEY).get()?
+    let doc=rewrite(mut t,root,"#EXTM3U\n$MAP$IDENTITY$CLIP#EXT-X-ENDLIST").get()?
+    assert t.keyed && !doc.contains("fixture") && !doc.contains("first")
+    assert t.items[2].key_only && target(t,2)=="" && link(t,2)==""
+    assert authorize(t,"GET ${t.prefix}2.bin HTTP/1.1\r\nHost: ${t.host}\r\n\r\n") is .None
+    assert rewrite(mut t,root,"#EXTM3U\n/fixture/first?x=1,2\n") is .None
+}
