@@ -1,6 +1,6 @@
 # BloodCue Stream
 
-[**Windows x64 v0.1.0**](https://github.com/sh4869221b/bloodcue-stream/releases/tag/v0.1.0) ・ [Windows CI](https://github.com/sh4869221b/bloodcue-stream/actions/workflows/windows.yml) ・ [機能対照表](docs/PARITY.md) ・ [ビルド](docs/BUILD.md)
+[**Windows x64 v0.1.1**](https://github.com/sh4869221b/bloodcue-stream/releases/tag/v0.1.1) ・ [Windows CI](https://github.com/sh4869221b/bloodcue-stream/actions/workflows/windows.yml) ・ [機能対照表](docs/PARITY.md) ・ [ビルド](docs/BUILD.md)
 
 ニコニコ動画を検索して視聴する Windows x64 プレイヤーです。検索、一覧、サムネイル、映像、音声、コメント、設定は Blood のネイティブ実装です。
 
@@ -12,13 +12,13 @@
 
 配信は初期化セグメント付きの fMP4 / CMAF 形式の HLS オンデマンド動画が対象です。別音声の AAC は映像と同じ時間軸で扱います。自動設定では許可された先頭の配信候補を使います。
 
-**公開版 v0.1.0 は非暗号化配信のみ対応しています。** 開発版では [RFC 8216](https://www.rfc-editor.org/rfc/rfc8216.html#section-4.3.2.4) の `METHOD=AES-128` も扱います。対象は `KEYFORMAT` が省略または `"identity"` で、正規の視聴許可の範囲内で配信元から 16 バイトの鍵を受け取れる場合です。Windows の CNG で再生中に処理し、鍵をファイルやログに残しません。合成配信で検証しており、実サービスでの再生は未確認です。
+**v0.1.1** では非暗号化配信に加え、[RFC 8216](https://www.rfc-editor.org/rfc/rfc8216.html#section-4.3.2.4) の `METHOD=AES-128` も扱います。対象は `KEYFORMAT` が省略または `"identity"` で、正規の視聴許可の範囲内で配信元から 16 バイトの鍵を受け取れる場合です。Windows の CNG で再生中に処理し、鍵をファイルやログに残しません。合成配信で検証しており、実サービスでの再生は未確認です。
 
 DRM のライセンス処理、SAMPLE-AES、他の鍵形式、セッション鍵の先読み、ライブ、バイト範囲指定や不連続な配信には対応していません。権限がない場合に別の経路で再生する機能はありません。
 
 ## インストール
 
-[配布ページ](https://github.com/sh4869221b/bloodcue-stream/releases/tag/v0.1.0) の `BloodCue-Stream-win-x64.zip` と `SHA256SUMS.txt` を照合して新しいフォルダーに展開します。[Scoop バケット](https://github.com/sh4869221b/scoop-bucket) に登録後は `scoop install sh4869221b/bloodcue-stream` でも導入できます。Local とは別の設定とログイン状態を使います。
+[配布ページ](https://github.com/sh4869221b/bloodcue-stream/releases/tag/v0.1.1) の `BloodCue-Stream-win-x64.zip` と `SHA256SUMS.txt` を照合して新しいフォルダーに展開します。[Scoop バケット](https://github.com/sh4869221b/scoop-bucket) に登録後は `scoop install sh4869221b/bloodcue-stream` でも導入できます。インストール済みの場合はアプリを終了し、`scoop update bloodcue-stream` を実行します。Local とは別の設定とログイン状態を使います。
 
 実行ファイルは未署名です。Windows 10 / 11 x64、AVX2、Media Foundation、Direct3D 11 と音声出力を使います。WebView2 は利用者が明示的に公式ログインを開いたときだけ必要です。認証済みセッションの再利用には Windows のユーザー保護を使用します。
 
