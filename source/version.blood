@@ -3,7 +3,7 @@ namespace player
 priv const PRODUCT_NAME:str="BloodCue Stream"
 priv const CLASS_NAME:str="BloodCueStreamWindow"
 priv const PROFILE_NAME:str="BloodCueStream"
-priv const PROJECT_VERSION:str="0.1.2"
+priv const PROJECT_VERSION:str="0.1.3"
 priv const ARCH_LABEL:str="x64"
 priv const TARGET_ARM64:bool=false
 priv const COMMIT_ID:str="development"
