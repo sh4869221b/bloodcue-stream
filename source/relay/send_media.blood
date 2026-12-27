@@ -4,7 +4,7 @@ priv const PROBE_ROUTES:bool=false
 
 /// The only outbound media transport. The separate diagnostic binary
 /// supplies a deterministic signed fixture in place of this function.
-priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,operation:MediaOperation)
+priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,operation:MediaOperation,started:u64)
     -> MediaReply needs {Win,StreamNet} fails {HttpFailure}
 {
     let post=operation==.Grant
@@ -19,10 +19,10 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
     let size=payload.len().to_u32()
     payload.push(0)
     if Win.send(req,wide("$REQUEST_HEADERS$extra"),0xffffffff,payload,size,size,0)==0 {fail native_http_failure(.Send)}
-    check_request(session)?
+    check_request_since(session,started)?
     if Win.receive(req,0)==0 {fail native_http_failure(.Receive)}
     if operation==.Identity {
-        let secret=read_identity(session,req)?
+        let secret=read_identity(session,req,started)?
         return .Chunk(MediaChunk {data:move secret})
     }
     let value:[u32;1]=[0]
@@ -37,7 +37,7 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
         check_length(value[0].to_u64(),request.limit)?
         Option.Some(value[0].to_u64())
     } else {absent_header(.Length,Win.last_error())?;.None}
-    let body=read_content(session,req,request,length)?
+    let body=read_content_since(session,req,request,length,started)?
     if post {
         let .Some(grant)=read_permit(req,body) else {fail .Status(403)}
         return .Issued(move grant)

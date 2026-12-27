@@ -139,9 +139,15 @@ class KeyFixture(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         data = fixture_key(0)
+        if self.path.startswith("/body-"):
+            data = bytes(range(256)) * 768 + bytes(range(5))
+            if self.path == "/body-large":
+                data += b"x"
+            elif self.path == "/body-empty":
+                data = b""
         if self.path == "/partial":
             self.send_header("Content-Range", "bytes 0-15/32")
-        if self.path in ("/chunked", "/overflow", "/early"):
+        if self.path in ("/chunked", "/overflow", "/early", "/body-chunked", "/body-large"):
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             body = {"/overflow": data + b"x", "/early": data[:12]}.get(self.path, data)
@@ -172,9 +178,10 @@ def check_reader(exe: Path) -> None:
             server.shutdown()
             thread.join()
         markers = set(proc.stdout.splitlines())
-        required = {b"identity=exact", b"identity=invalid-rejected", b"identity=delivery-rejected", b"identity=cancelled"}
+        required = {b"media=bounded-bodies", b"identity=exact", b"identity=invalid-rejected", b"identity=delivery-rejected", b"identity=cancelled"}
         for marker in sorted(markers & required):
             print(marker.decode("ascii"))
         assert not proc.returncode and required.issubset(markers), proc.returncode
-        assert server.seen == ["/exact", "/chunked", "/short", "/long", "/overflow", "/early",
+        assert server.seen == ["/body-fixed", "/body-chunked", "/body-large", "/body-text", "/body-empty",
+                               "/exact", "/chunked", "/short", "/long", "/overflow", "/early",
                                "/partial", "/redirect", "/401", "/403", "/410", "/cancel"]
