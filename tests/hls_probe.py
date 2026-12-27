@@ -46,10 +46,14 @@ def fixture(dest: Path, identity=False, hd=None) -> None:
             raw = raw.replace(path.name, f"https://asset.domand.nicovideo.jp/fixture/{path.name}")
         playlist.write_text(raw, encoding="utf-8")
     params = "BANDWIDTH=6400000,RESOLUTION=1920x1080" if hd else "BANDWIDTH=820000,RESOLUTION=480x270"
+    # Advertise the profile and level of this fixture's actual AVC sample entry.
+    video_init = (split / "v-init.cmfv").read_bytes()
+    profile = video_init.index(b"avcC") + 5
+    codec = video_init[profile:profile + 3].hex().upper()
     (split / "index.m3u8").write_text(
         '#EXTM3U\n#EXT-X-VERSION:7\n'
         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="Japanese",LANGUAGE="ja",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n'
-        f'#EXT-X-STREAM-INF:{params},FRAME-RATE=60.000,CODECS="avc1.64001E,mp4a.40.2",AUDIO="sound"\n'
+        f'#EXT-X-STREAM-INF:{params},FRAME-RATE=60.000,CODECS="avc1.{codec},mp4a.40.2",AUDIO="sound"\n'
         'video.m3u8\n', encoding="utf-8")
     if identity:
         hls_identity.generate(split)
