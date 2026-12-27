@@ -65,6 +65,10 @@ jobs:
         id: baseline
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
         run: |
+          # Use the same opt-in diagnostic entry in the two probes. The
+          # reference application's sources and its Core pin stay pristine.
+          cp bloodcue-core/tests/shared/daily_probe.blood before/tests/stream/
+          sed -i '/if env("BLOODCUE_CONTRACT")/i\    if env("BLOODCUE_DAILY")=="1" {return probe_daily(q)}' before/tests/stream/entry.blood
           (cd before && ./build.sh --probe)
           cp before/rebuild-*/BloodCueStreamProbe.exe dist/ReferenceProbe.exe
           echo "sha256=$(sha256sum dist/ReferenceProbe.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
@@ -144,7 +148,12 @@ jobs:
         env:
           SHA256: ${{ needs.build.outputs.archive }}
           MOTION: ${{ needs.build.outputs.motion }}
-        run: python bloodcue-core/tests/daily.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256 --software --seek --motion dist/daily-motion.mp4 $env:MOTION
+          OLD: ${{ needs.build.outputs.reference }}
+          NEW: ${{ needs.build.outputs.probe }}
+        run: >-
+          python bloodcue-core/tests/daily.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
+          --software --seek --motion dist/daily-motion.mp4 $env:MOTION
+          --probes dist/ReferenceProbe.exe $env:OLD dist/BloodCueStreamProbe.exe $env:NEW
       - name: Retain only the Windows-tested distribution for the main commit
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh

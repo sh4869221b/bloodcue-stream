@@ -17,6 +17,7 @@ priv fn stream_probe() -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if env("BLOODCUE_CATALOG")=="1" {return probe_collection(q)}
     if env("BLOODCUE_ENGINE")=="decode" {return probe_decoder(q)}
     if env("BLOODCUE_ENGINE")=="1" {return probe_engine(q)}
+    if env("BLOODCUE_DAILY")=="1" {return probe_daily(q)}
     if env("BLOODCUE_CONTRACT")=="1" {return probe_contract(q)}
     if !probe_voice(q.media) {return 4u8}
     probe_contract(q)
