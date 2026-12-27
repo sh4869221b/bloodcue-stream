@@ -1,6 +1,7 @@
 """Offline-only RFC 8216 fixtures and checks for the synthetic split clip."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import http.server
 import os
 from pathlib import Path
@@ -118,6 +119,15 @@ def read_movie(get, base) -> bytes:
     for pos in [len(movie) // 2, 1024, len(movie) * 3 // 4, 0]:
         status, _, span = get(base, base.path, headers={"Range": f"bytes={pos}-{pos+65535}"})
         assert status == 206 and span == movie[pos:pos+65536]
+    # Media Foundation uses separate audio and video readers. Exercise
+    # simultaneous ranges on one relay, including an uncached seek.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        positions = [len(movie) // 2, 4096]
+        pending = [pool.submit(get, base, base.path, headers={"Range": f"bytes={p}-{p+131071}"})
+                   for p in positions]
+        for p, reply in zip(positions, pending):
+            status, _, span = reply.result()
+            assert status == 206 and span == movie[p:p+131072]
     return movie
 
 

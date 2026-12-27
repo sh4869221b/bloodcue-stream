@@ -66,13 +66,11 @@ priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64,move comments:O
     defer {close_transfers(relay.clients);close_keys(mut relay.keys)}
     publish_relay(block,.Ready(RelayReady {url:delivery.link(t,0),comments:move comments}))
     while !cancelled(cancel) {
-        // WSAPOLLFD = SOCKET, POLLRDNORM, revents, alignment padding.
-        let fields:[u64;2]=[fd,256]
-        let sent=pump_clients(t,mut relay,cancel,notice)
-        let ready=StreamNet.poll(mut fields,1,if sent {0} else {20})
-        if ready<0 {return}
-        if ready==0 {continue}
-        if (fields[1]&0x1000000)==0 {return}
+        match pump_clients(fd,t,mut relay,cancel,notice) {
+            .Continue => continue
+            .Closed => return
+            .Accept => {}
+        }
         // Keep serving the incumbent reader until its replacement is
         // committed or cancelled. A refused segment need not invalidate
         // every other segment, the account or the already queued samples.
