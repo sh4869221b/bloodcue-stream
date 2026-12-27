@@ -23,6 +23,7 @@ jobs:
       archive: ${{ steps.player.outputs.sha256 }}
       probe: ${{ steps.player.outputs.probe }}
       core: ${{ steps.player.outputs.core }}
+      motion: ${{ steps.motion.outputs.sha256 }}
       reference: ${{ steps.baseline.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -46,6 +47,12 @@ jobs:
       - name: Test, cross-build and inspect the Windows ZIP
         id: player
         run: bloodcue-core/tools/ci-player.sh
+      - name: Generate one moving 1080p60 input for both versions
+        id: motion
+        if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
+        run: |
+          python3 bloodcue-core/tests/perf/motion.py dist/daily-motion.mp4
+          echo "sha256=$(sha256sum dist/daily-motion.mp4 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Check out the matching v0.1.3 HLS probe and Core
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -61,7 +68,7 @@ jobs:
           (cd before && ./build.sh --probe)
           cp before/rebuild-*/BloodCueStreamProbe.exe dist/ReferenceProbe.exe
           echo "sha256=$(sha256sum dist/ReferenceProbe.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          python3 tests/hls_probe.py --generate dist/daily-hls --hd
+          python3 tests/hls_probe.py --generate dist/daily-hls --hd dist/daily-motion.mp4
       - name: Pass the exact synthetic test inputs to Windows
         id: store
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -70,6 +77,7 @@ jobs:
           path: |
             dist/BloodCue-Stream-win-x64.zip
             dist/BloodCueStreamProbe.exe
+            dist/daily-motion.mp4
             dist/mock-hls/
             dist/ReferenceProbe.exe
             dist/daily-hls/identity/
@@ -135,7 +143,8 @@ jobs:
         shell: pwsh
         env:
           SHA256: ${{ needs.build.outputs.archive }}
-        run: python bloodcue-core/tests/daily.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256 --software --seek
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: python bloodcue-core/tests/daily.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256 --software --seek --motion dist/daily-motion.mp4 $env:MOTION
       - name: Retain only the Windows-tested distribution for the main commit
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
