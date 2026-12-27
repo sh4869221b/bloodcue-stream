@@ -21,7 +21,7 @@ priv fn playlist_text(mut t:delivery.Routes,index:u64) -> str needs {Fragments} 
     std.bytes.to_str(chunk.data) ?? fail .Invalid
 }
 
-priv fn media_part(t:delivery.Routes,mut keys:IdentityKeys,index:u64,protection:delivery.Protection) -> Vec<u8>
+priv fn media_part(t:delivery.Routes,mut keys:IdentityKeys,index:u64,protection:delivery.Protection,video_slot:u64) -> Vec<u8>
     needs {Fragments,Win,Cng} fails {browse.Failure}
 {
     if index==0 || index>=t.items.len() || t.items[index].key_only || delivery.playlist(t.items[index]) {fail .Invalid}
@@ -29,7 +29,7 @@ priv fn media_part(t:delivery.Routes,mut keys:IdentityKeys,index:u64,protection:
     if chunk.manifest || chunk.range!="" || chunk.data.len()==0 {fail .Invalid}
     match protection {
         .Clear => move chunk.data
-        .Identity {slot,iv} => identity_part(t,mut keys,slot,iv,chunk.data)?
+        .Identity {slot,iv} => identity_part(t,mut keys,slot,iv,chunk.data,video_slot)?
     }
 }
 
@@ -46,8 +46,8 @@ priv fn load_movie(mut t:delivery.Routes,mut keys:IdentityKeys) -> delivery.Movi
         let .Some(sound)=delivery.rendition(t,other) else {fail .Unavailable}
         audio=move sound
     }
-    let init=media_part(t,mut keys,video.init,video.init_protection)?
-    let separate=if audio.init==0 {Vec.new<u8>()} else {media_part(t,mut keys,audio.init,audio.init_protection)?}
+    let init=media_part(t,mut keys,video.init,video.init_protection,0)?
+    let separate=if audio.init==0 {Vec.new<u8>()} else {media_part(t,mut keys,audio.init,audio.init_protection,0)?}
     delivery.movie(video,audio,init,separate,choice.bandwidth) ?? fail .Unavailable
 }
 
@@ -57,12 +57,13 @@ priv fn load_window(t:delivery.Routes,m:delivery.Movie,index:u64,mut clocks:Vec<
     // Up to 1024 top-level boxes give at most 512 pairs per resource.
     // Sequence numbers must increase even after a seek to an uncached group.
     let first=(index+group.first)*512+1
-    let video=media_part(t,mut keys,group.video,group.protection)?
+    let slot=if group.first<group.end {group.size} else {0u64}
+    let video=media_part(t,mut keys,group.video,group.protection,slot)?
     let mapped=if m.audio_id==0 {0u64} else {1u64}
     if video.len()>group.size {fail .Invalid}
     let .Some(data)=delivery.video_fragment(move video,m.video_id,mapped,first) else {fail .Invalid}
     for j in group.first..group.end {
-        let audio=media_part(t,mut keys,m.audio[j].index,m.audio[j].protection)?
+        let audio=media_part(t,mut keys,m.audio[j].index,m.audio[j].protection,0)?
         if data.len()+audio.len()>group.size ||
             !delivery.append_fragment(mut data,audio,m.audio_id,2,(index+j+1)*512+1) {fail .Invalid}
     }

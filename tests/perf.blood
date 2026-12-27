@@ -46,7 +46,7 @@ priv fn playlist_sample() -> str {
     }
     sample_result("playlist",count,span.end(),sum)
 }
-priv fn fragment_sample() -> str {
+priv fn fragment_sample(name:str) -> str {
     // One 2-second moof + mdat pair at ~5 Mbit/s.
     let data:Vec<u8>=[
         0,0,0,64,109,111,111,102,0,0,0,16,109,102,104,100,0,0,0,0,0,0,0,7,
@@ -56,23 +56,44 @@ priv fn fragment_sample() -> str {
     let source:Vec<u8>=[0,0,0,24,115,116,121,112,109,115,100,104,0,0,0,0,109,115,100,104,109,115,105,120]
     source.push_bytes(data)
     let count=12u64
+    if name=="split" {return split_sample(source,data,count)}
     let frames=[source.clone() for i in 0..count]
     let i=0u64
     let sum=0u64
     let span=std.perf.Span.begin()
     for frame in move frames {
-        let .Some(out)=delivery.video_fragment(move frame,1,2,i+1) else {let _=span.end();return ""}
+        let .Some(out)=delivery.video_fragment(move frame,1,1,i+1) else {let _=span.end();return ""}
         out.push_bytes(delivery.free_box(2899968-out.len()) ?? {let _=span.end();return ""})
         sum+=out.len()+out[23].to_u64()+out[50000].to_u64()
         i+=1
     }
     sample_result("fragment",count,span.end(),sum)
 }
+// A separate ~128 kbit/s audio track follows each two-second picture.
+// Include creation of the video output buffer and fill it with synthetic
+// clear bytes. Native decryption and transport are timed on Windows only.
+priv fn split_sample(source:[u8],data:[u8],count:u64) -> str {
+    let sound=data[0..64+32768].to_vec()
+    std.bytes.store_u32_be_slice(mut sound,64,32768)
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let frame=segment_buffer(source.len()+8,2899968)
+        frame.copy_from_slice(0,source,0,source.len())
+        frame.truncate(source.len())
+        let .Some(out)=delivery.video_fragment(move frame,1,1,i+1) else {let _=span.end();return ""}
+        if !delivery.append_fragment(mut out,sound,1,2,i+2) {let _=span.end();return ""}
+        out.push_bytes(delivery.free_box(2899968-out.len()) ?? {let _=span.end();return ""})
+        sum+=out.len()+out[23].to_u64()+out[out.len()-17].to_u64()
+    }
+    sample_result("split",count,span.end(),sum)
+}
+
 priv fn product_sample(name:str) -> str {
     match name {
         "search"=>catalog_sample()
         "playlist"=>playlist_sample()
-        "fragment"=>fragment_sample()
+        "fragment"|"split"=>fragment_sample(name)
         _=>""
     }
 }
