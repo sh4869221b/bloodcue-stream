@@ -12,6 +12,7 @@ priv struct MovieRelay {
     clocks:Vec<delivery.TrackClock>=[]
     cache:Vec<Window>=[]
     clients:Vec<Transfer>=[]
+    padding:Vec<u8>=[]
 }
 
 priv fn playlist_text(mut t:delivery.Routes,index:u64) -> str needs {Fragments} fails {browse.Failure} {
@@ -53,13 +54,13 @@ priv fn load_movie(mut t:delivery.Routes,mut keys:IdentityKeys) -> delivery.Movi
 priv fn load_window(t:delivery.Routes,m:delivery.Movie,index:u64,mut clocks:Vec<delivery.TrackClock>,mut keys:IdentityKeys) -> Window needs {Fragments,Win,Cng} fails {browse.Failure} {
     if index>=m.groups.len() {fail .Invalid}
     let group=m.groups[index]
-    let data:Vec<u8>=[]
     // Up to 1024 top-level boxes give at most 512 pairs per resource.
     // Sequence numbers must increase even after a seek to an uncached group.
     let first=(index+group.first)*512+1
     let video=media_part(t,mut keys,group.video,group.protection)?
     let mapped=if m.audio_id==0 {0u64} else {1u64}
-    if video.len()>group.size || !delivery.append_fragment(mut data,video,m.video_id,mapped,first) {fail .Invalid}
+    if video.len()>group.size {fail .Invalid}
+    let .Some(data)=delivery.video_fragment(move video,m.video_id,mapped,first) else {fail .Invalid}
     for j in group.first..group.end {
         let audio=media_part(t,mut keys,m.audio[j].index,m.audio[j].protection)?
         if data.len()+audio.len()>group.size ||
@@ -141,8 +142,10 @@ priv fn pump_movie(t:delivery.Routes,mut relay:MovieRelay,client:Transfer,cancel
     let tail=relay.layout.size-delivery.TRAILER
     let count=n
     if pos>=tail {
-        let data=delivery.free_box(delivery.TRAILER) ?? fail .Invalid
-        if pos-tail<8 {return piece(peer,data,pos-tail,n,cancel)}
+        if pos-tail<8 {
+            let data=delivery.free_box(delivery.TRAILER) ?? fail .Invalid
+            return piece(peer,data,pos-tail,n,cancel)
+        }
     } else {
         let index=delivery.group_index(relay.layout.groups,pos-head) ?? fail .Invalid
         let group=relay.layout.groups[index]
@@ -151,8 +154,10 @@ priv fn pump_movie(t:delivery.Routes,mut relay:MovieRelay,client:Transfer,cancel
         if offset<relay.cache[at].data.len() {return piece(peer,relay.cache[at].data,offset,n,cancel)}
         count=std.num.min(n,group.size-offset)
     }
-    let zero=Vec.filled<u8>(count,0)
-    if transmit(peer,zero,cancel) {count} else {0u64}
+    // The unused portion of every seek slot is all zeroes. Each send
+    // consumes its slice synchronously, including partial Range responses.
+    if relay.padding.len()==0 {relay.padding=Vec.filled<u8>(65536,0)}
+    if transmit(peer,relay.padding[0..count],cancel) {count} else {0u64}
 }
 
 priv fn close_transfers(clients:[Transfer]) needs {StreamNet} {

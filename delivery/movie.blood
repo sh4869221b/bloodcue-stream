@@ -196,32 +196,53 @@ pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Opti
 /// inside the moof/mdat pair nor the compressed media bytes change.
 pub fn append_fragment(mut out:Vec<u8>,data:[u8],old_id:u64,new_id:u64,sequence:u64) -> bool {
     if data.len()>67108864 || sequence==0 || sequence>0xffffffff {return false}
-    let entries=boxes(data,0,data.len()) ?? return false
     let initial=out.len()
+    out.push_bytes(data)
+    if !map_pairs(mut out,initial,old_id,new_id,sequence) {
+        out.truncate(initial)
+        return false
+    }
+    true
+}
+
+/// The relay owns the downloaded/decrypted video. Keep that buffer for the
+/// window instead of building a second copy of the largest track.
+pub fn video_fragment(move data:Vec<u8>,old_id:u64,new_id:u64,sequence:u64) -> Option<Vec<u8>> {
+    if data.len()>67108864 || sequence==0 || sequence>0xffffffff ||
+       !map_pairs(mut data,0,old_id,new_id,sequence) {return .None}
+    .Some(move data)
+}
+
+// Only the newly appended tail can change. A destination never extends
+// beyond the current mdat, so later box coordinates remain valid.
+priv fn map_pairs(mut data:Vec<u8>,start:u64,old_id:u64,new_id:u64,sequence:u64) -> bool {
+    let entries=boxes(data,start,data.len()) ?? return false
+    let target=start
     let count=0u64
     let i=0u64
     while i<entries.len() {
-        if entries[i].kind==be("mdat",0) {out.truncate(initial);return false}
-        if entries[i].kind!=be("moof",0) {i+=1;continue}
-        if i+1>=entries.len() || entries[i+1].kind!=be("mdat",0) || sequence+count>0xffffffff ||
-            !append_pair(mut out,data,entries[i],entries[i+1],old_id,new_id,sequence+count) {
-            out.truncate(initial)
-            return false
-        }
+        let moof=entries[i]
+        if moof.kind==be("mdat",0) {return false}
+        if moof.kind!=be("moof",0) {i+=1;continue}
+        if i+1>=entries.len() || entries[i+1].kind!=be("mdat",0) || sequence+count>0xffffffff {return false}
+        let mdat=entries[i+1]
+        if !map_pair(mut data,moof,mdat,old_id,new_id,sequence+count) {return false}
+        let size=mdat.end-moof.start
+        if target!=moof.start {data.copy_within(target,moof.start,size)}
+        target+=size
         count+=1
         i+=2
     }
+    data.truncate(target)
     count!=0
 }
 
-priv fn append_pair(mut out:Vec<u8>,data:[u8],moof:Box,mdat:Box,old_id:u64,new_id:u64,sequence:u64) -> bool {
+priv fn map_pair(mut data:Vec<u8>,moof:Box,mdat:Box,old_id:u64,new_id:u64,sequence:u64) -> bool {
     if mdat.start!=moof.end || mdat.end==mdat.start+8 {return false}
     let children=boxes(data,moof.start+8,moof.end) ?? return false
     let mfhd=one(children,"mfhd") ?? return false
     if mfhd.end-mfhd.start!=16 {return false}
-    let base=out.len()
-    out.push_bytes(data[moof.start..moof.end])
-    put(mut out,base+(mfhd.start-moof.start)+12,sequence)
+    put(mut data,mfhd.start+12,sequence)
     let count=0u64
     for child in children {
         if child.kind!=be("traf",0) {continue}
@@ -231,13 +252,11 @@ priv fn append_pair(mut out:Vec<u8>,data:[u8],moof:Box,mdat:Box,old_id:u64,new_i
             one(records,"tfdt") is .None {return false}
         if new_id!=0 {
             if count!=0 || be(data,tfhd.start+12)!=old_id {return false}
-            put(mut out,base+(tfhd.start-moof.start)+12,new_id)
+            put(mut data,tfhd.start+12,new_id)
         }
         count+=1
     }
-    if count==0 {return false}
-    out.push_bytes(data[mdat.start..mdat.end])
-    true
+    count!=0
 }
 
 pub fn free_box(bytes:u64) -> Option<Vec<u8>> {

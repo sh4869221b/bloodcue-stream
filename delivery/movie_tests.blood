@@ -54,8 +54,20 @@ test "interleaving relocates fragment IDs but leaves timestamps and payload in p
     assert append_fragment(mut many,paired,1,2,43)
     assert many.len()==150 && be(many,20)==43 && be(many,95)==44 && be(many,119)==2
     assert be(many,135)==22 && many[149]==9
+    let prefixed:Vec<u8>=[]
+    atom(mut prefixed,"styp","test")
+    prefixed.push_bytes(paired)
+    atom(mut prefixed,"free","trailing")
+    assert video_fragment(prefixed.clone(),1,2,43) == .Some(many.clone())
+    assert video_fragment(input.clone(),1,2,12) == .Some(out.clone())
+    assert video_fragment(paired.clone(),2,1,12) is .None
+    assert video_fragment(paired.clone(),1,2,0xffffffff) is .None
+    let prior=many.clone()
     assert !append_fragment(mut many,paired[0..paired.len()-11],1,2,1) && many.len()==150
     assert !append_fragment(mut many,paired,1,2,0xffffffff) && many.len()==150
+    assert many==prior
+    assert append_fragment(mut many,prefixed,1,2,43)
+    assert many.len()==300 && many[0..150].eq(many[150..300])
     assert !append_fragment(mut out,input,2,1,2)
     input[43]=1
     assert !append_fragment(mut out,input,1,2,3)

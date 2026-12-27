@@ -170,8 +170,8 @@ priv fn install_catalog(mut m:Model, d:browse.Destination, move page:browse.Page
     browse.remember(mut m.collection.trail,m.lib.cursor,m.lib.top)
     if !browse.arrive(mut m.collection.trail,d) {return false}
     let r=d.visit.route
-    let rows:Vec<Entry>=[]
-    let visible:Vec<u64>=[]
+    let rows=Vec.with_capacity<Entry>(page.items.len())
+    let visible=Vec.with_capacity<u64>(page.items.len())
     for c in page.items {
         visible.push(rows.len())
         rows.push(result_entry(c,m.collection.demo,r))
