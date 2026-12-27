@@ -14,9 +14,20 @@ import time
 from urllib.parse import urlsplit
 
 
-def fixture(dest: Path, identity=False) -> None:
+def fixture(dest: Path, identity=False, hd=False) -> None:
     dest.mkdir(parents=True, exist_ok=False)
     clip = Path(__file__).resolve().parents[1] / "bloodcue-core/testdata/sync.mp4"
+    if hd:
+        # CI-only moving diagnostic pattern. The same encoded segments are
+        # reused by both revisions, with the synchronization clip's AAC.
+        source = dest / "hd.mp4"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=1920x1080:rate=60:duration=16", "-i", str(clip),
+                        "-map", "0:v", "-map", "1:a", "-c:a", "copy", "-c:v", "libx264",
+                        "-preset", "veryfast", "-threads", "2", "-pix_fmt", "yuv420p",
+                        "-b:v", "5M", "-maxrate", "6M", "-bufsize", "10M",
+                        "-g", "120", "-sc_threshold", "0", str(source)], check=True)
+        clip = source.resolve()
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(clip), "-c", "copy",
                     "-hls_playlist_type", "vod", "-hls_time", "2", "-hls_segment_type", "fmp4",
                     "-hls_segment_filename", "part%d.m4s", "index.m3u8"], cwd=dest, check=True)
@@ -43,10 +54,11 @@ def fixture(dest: Path, identity=False) -> None:
             assert raw.count(path.name) == 1
             raw = raw.replace(path.name, f"https://asset.domand.nicovideo.jp/fixture/{path.name}")
         playlist.write_text(raw, encoding="utf-8")
+    params = "BANDWIDTH=6400000,RESOLUTION=1920x1080" if hd else "BANDWIDTH=820000,RESOLUTION=480x270"
     (split / "index.m3u8").write_text(
         '#EXTM3U\n#EXT-X-VERSION:7\n'
         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sound",NAME="Japanese",LANGUAGE="ja",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n'
-        '#EXT-X-STREAM-INF:BANDWIDTH=820000,RESOLUTION=480x270,FRAME-RATE=60.000,CODECS="avc1.64001E,mp4a.40.2",AUDIO="sound"\n'
+        f'#EXT-X-STREAM-INF:{params},FRAME-RATE=60.000,CODECS="avc1.64001E,mp4a.40.2",AUDIO="sound"\n'
         'video.m3u8\n', encoding="utf-8")
     if identity:
         hls_identity.generate(split)
@@ -227,6 +239,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--generate", type=Path, help="Remux the built-in synthetic clip and exit")
     p.add_argument("--exe", type=Path)
+    p.add_argument("--hd", action="store_true", help="Generate the 1080p60 daily performance fixture")
     p.add_argument("--identity", action="store_true", help="Run the synthetic AES-128 identity fixture")
     p.add_argument("--split", action="store_true", help="Use separate video and audio playlists with CMAF assets")
     mode = p.add_mutually_exclusive_group()
@@ -237,7 +250,7 @@ if __name__ == "__main__":
     p.add_argument("--fixture", type=Path)
     opts = p.parse_args()
     if opts.generate:
-        fixture(opts.generate.resolve(), identity=True)
+        fixture(opts.generate.resolve(), identity=True, hd=opts.hd)
     elif opts.exe:
         if opts.identity:
             opts.split = True
