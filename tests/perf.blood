@@ -1,0 +1,99 @@
+namespace player
+
+priv fn catalog_sample() -> str {
+    let doc=std.text.Builder.new()
+    doc.push_str(r#"{"meta":{"status":200},"data":{"items":["#)
+    for i in 0..32u64 {
+        if i>0 {doc.push_str(",")}
+        doc.push_str("{\"id\":\"sm${31000000+i}\",\"title\":\"散歩の記録 第$i話\",")
+        doc.push_str(r#""duration":360,"registeredAt":"2026-12-24T08:32:01+09:00","owner":{"id":"1002","name":"投稿者"},"count":{"view":3125,"comment":208,"mylist":84,"like":55},"tags":["旅","街歩き","東京"]}"#)
+    }
+    doc.push_str(r#"],"totalCount":90,"hasNext":true}}"#)
+    let raw=doc.to_str()
+    let q=browse.Route {section:.Search,key:"散歩",order:.Views}
+    let dest=browse.destination(q)
+    let m=Model {}
+    let count=48u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let page=browse.decode(q,.Public,raw) ?? {let _=span.end();return ""}
+        if page.items.len()!=32 || !install_catalog(mut m,dest,move page) {let _=span.end();return ""}
+        sum+=m.lib.rows[i%32].name.len()+m.lib.rows[i%32].subtitle.len()+m.lib.rows[i%32].video.len()
+    }
+    sample_result("search",count,span.end(),sum)
+}
+priv fn playlist_sample() -> str {
+    let root=delivery.initial("https://delivery.domand.nicovideo.jp/hls/test/index.m3u8") ?? return ""
+    let doc=std.text.Builder.new()
+    doc.push_str("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MAP:URI=\"init.mp4\"\n")
+    doc.push_str("#EXT-X-KEY:METHOD=AES-128,URI=\"k.key\"\n")
+    for i in 0..360u64 {
+        doc.push_str("#EXTINF:2.000000,\nsegment-$i.m4s\n")
+    }
+    doc.push_str("#EXT-X-ENDLIST\n")
+    let raw=doc.to_str()
+    let token=std.text.repeat("d",48)
+    let count=30u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let table=delivery.routes(root,45000,token) ?? {let _=span.end();return ""}
+        let safe=delivery.rewrite(mut table,root,raw) ?? {let _=span.end();return ""}
+        let video=delivery.rendition(table,safe) ?? {let _=span.end();return ""}
+        if video.parts.len()!=360 || !table.keyed {let _=span.end();return ""}
+        sum+=video.duration+safe.len()+video.parts[i].index
+    }
+    sample_result("playlist",count,span.end(),sum)
+}
+priv fn fragment_sample(name:str) -> str {
+    // One 2-second moof + mdat pair at ~5 Mbit/s.
+    let data:Vec<u8>=[
+        0,0,0,64,109,111,111,102,0,0,0,16,109,102,104,100,0,0,0,0,0,0,0,7,
+        0,0,0,40,116,114,97,102,0,0,0,16,116,102,104,100,0,2,0,0,0,0,0,1,
+        0,0,0,16,116,102,100,116,0,0,0,0,0,0,0,22,0,20,0,0,109,100,97,116]
+    data.resize_u8(64+1310720,41)
+    let source:Vec<u8>=[0,0,0,24,115,116,121,112,109,115,100,104,0,0,0,0,109,115,100,104,109,115,105,120]
+    source.push_bytes(data)
+    let count=12u64
+    if name=="split" {return split_sample(source,data,count)}
+    let frames=[source.clone() for i in 0..count]
+    let i=0u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for frame in move frames {
+        let .Some(out)=delivery.video_fragment(move frame,1,1,i+1) else {let _=span.end();return ""}
+        out.push_bytes(delivery.free_box(2899968-out.len()) ?? {let _=span.end();return ""})
+        sum+=out.len()+out[23].to_u64()+out[50000].to_u64()
+        i+=1
+    }
+    sample_result("fragment",count,span.end(),sum)
+}
+// A separate ~128 kbit/s audio track follows each two-second picture.
+// Include creation of the video output buffer and fill it with synthetic
+// clear bytes. Native decryption and transport are timed on Windows only.
+priv fn split_sample(source:[u8],data:[u8],count:u64) -> str {
+    let sound=data[0..64+32768].to_vec()
+    std.bytes.store_u32_be_slice(mut sound,64,32768)
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let frame=segment_buffer(source.len()+8,2899968)
+        frame.copy_from_slice(0,source,0,source.len())
+        frame.truncate(source.len())
+        let .Some(out)=delivery.video_fragment(move frame,1,1,i+1) else {let _=span.end();return ""}
+        if !delivery.append_fragment(mut out,sound,1,2,i+2) {let _=span.end();return ""}
+        out.push_bytes(delivery.free_box(2899968-out.len()) ?? {let _=span.end();return ""})
+        sum+=out.len()+out[23].to_u64()+out[out.len()-17].to_u64()
+    }
+    sample_result("split",count,span.end(),sum)
+}
+
+priv fn product_sample(name:str) -> str {
+    match name {
+        "search"=>catalog_sample()
+        "playlist"=>playlist_sample()
+        "fragment"|"split"=>fragment_sample(name)
+        _=>""
+    }
+}

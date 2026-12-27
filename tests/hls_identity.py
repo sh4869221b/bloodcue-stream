@@ -1,6 +1,7 @@
 """Offline-only RFC 8216 fixtures and checks for the synthetic split clip."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import http.server
 import os
 from pathlib import Path
@@ -118,6 +119,15 @@ def read_movie(get, base) -> bytes:
     for pos in [len(movie) // 2, 1024, len(movie) * 3 // 4, 0]:
         status, _, span = get(base, base.path, headers={"Range": f"bytes={pos}-{pos+65535}"})
         assert status == 206 and span == movie[pos:pos+65536]
+    # Media Foundation uses separate audio and video readers. Exercise
+    # simultaneous ranges on one relay, including an uncached seek.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        positions = [len(movie) // 2, 4096]
+        pending = [pool.submit(get, base, base.path, headers={"Range": f"bytes={p}-{p+131071}"})
+                   for p in positions]
+        for p, reply in zip(positions, pending):
+            status, _, span = reply.result()
+            assert status == 206 and span == movie[p:p+131072]
     return movie
 
 
@@ -139,9 +149,15 @@ class KeyFixture(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         data = fixture_key(0)
+        if self.path.startswith("/body-"):
+            data = bytes(range(256)) * 768 + bytes(range(5))
+            if self.path == "/body-large":
+                data += b"x"
+            elif self.path == "/body-empty":
+                data = b""
         if self.path == "/partial":
             self.send_header("Content-Range", "bytes 0-15/32")
-        if self.path in ("/chunked", "/overflow", "/early"):
+        if self.path in ("/chunked", "/overflow", "/early", "/body-chunked", "/body-large"):
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             body = {"/overflow": data + b"x", "/early": data[:12]}.get(self.path, data)
@@ -172,9 +188,10 @@ def check_reader(exe: Path) -> None:
             server.shutdown()
             thread.join()
         markers = set(proc.stdout.splitlines())
-        required = {b"identity=exact", b"identity=invalid-rejected", b"identity=delivery-rejected", b"identity=cancelled"}
+        required = {b"media=bounded-bodies", b"identity=exact", b"identity=invalid-rejected", b"identity=delivery-rejected", b"identity=cancelled"}
         for marker in sorted(markers & required):
             print(marker.decode("ascii"))
         assert not proc.returncode and required.issubset(markers), proc.returncode
-        assert server.seen == ["/exact", "/chunked", "/short", "/long", "/overflow", "/early",
+        assert server.seen == ["/body-fixed", "/body-chunked", "/body-large", "/body-text", "/body-empty",
+                               "/exact", "/chunked", "/short", "/long", "/overflow", "/early",
                                "/partial", "/redirect", "/401", "/403", "/410", "/cancel"]

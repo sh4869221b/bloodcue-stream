@@ -3,6 +3,8 @@ namespace player
 /// Exercise the production WinHTTP body reader against a synthetic
 /// loopback server. No account, permit, arbitrary host or request header.
 priv fn fixture_response(session:HttpSession,port:u16,path:str) -> Vec<u8> needs {Win} fails {HttpFailure} {
+    let .Some(resource)=delivery.initial("https://delivery.domand.nicovideo.jp/fixture/index.m3u8") else {fail .Partial}
+    let started=media_started(session,.Fragment {resource,range:"",bid:""})
     let conn=Win.connect(session.handle,wide("127.0.0.1"),port,0)
     if conn==0 {fail .Partial}
     defer {let _=Win.close(conn)}
@@ -11,7 +13,13 @@ priv fn fixture_response(session:HttpSession,port:u16,path:str) -> Vec<u8> needs
     defer {let _=Win.close(req)}
     if Win.option(req,63,[7],4)==0 || Win.send(req,wide(""),0,[0],0,0,0)==0 ||
         Win.receive(req,0)==0 {fail .Partial}
-    read_identity(session,req)?
+    if path.starts_with("/body-") {
+        let request=HttpsRequest {host:"127.0.0.1",path:path.clone(),limit:196613,
+            content:if path=="/body-text" {Content.Utf8} else {Content.Binary}}
+        let length=response_length(req,request.limit)?
+        return read_content_since(session,req,request,length,started)?
+    }
+    read_identity(session,req,started)?
 }
 
 priv fn probe_identity(port_text:str) -> u8 needs {Win} {
@@ -22,9 +30,20 @@ priv fn probe_identity(port_text:str) -> u8 needs {Win} {
     defer {let _=Win.shut(cancel)}
     let handle=Win.open(wide("BloodCue synthetic HLS"),1,0,0,0)
     if handle==0 {return 4u8}
-    let session=HttpSession {handle,cancel,start:Win.ticks()}
+    // Reuse the transport after its first 30-second request budget.
+    let session=HttpSession {handle,cancel,start:0}
     defer {close_http(move session)}
     if Win.timeouts(handle,2000,2000,4000,4000)==0 {return 5u8}
+    if Win.ticks()>30000 && !((try check_request(session)) is .Err(.Deadline)) {return 13u8}
+    for path in ["/body-fixed","/body-chunked"] {
+        let bytes=fixture_response(session,port.to_u16(),path) ?? return 14u8
+        if bytes.len()!=196613 {return 15u8}
+        for i in 0..bytes.len() {if bytes[i]!=(i&255).to_u8() {return 16u8}}
+    }
+    if !((try fixture_response(session,port.to_u16(),"/body-large")) is .Err(.TooLarge)) {return 17u8}
+    if !((try fixture_response(session,port.to_u16(),"/body-text")) is .Err(.InvalidUtf8)) {return 18u8}
+    if !((try fixture_response(session,port.to_u16(),"/body-empty")) is .Err(.Empty)) {return 19u8}
+    log("media=bounded-bodies")
     for path in ["/exact","/chunked"] {
         let bytes=fixture_response(session,port.to_u16(),path) ?? return 6u8
         if bytes.len()!=16 {return 7u8}

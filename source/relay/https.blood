@@ -54,10 +54,15 @@ priv fn resource_mime(header:str) -> str {
     }
 }
 
+priv fn media_started(session:HttpSession,query:MediaRequest) -> u64 needs {Win} {
+    if query is .Grant { .. } {session.start} else {Win.ticks()}
+}
+
 priv fn media_response(session:HttpSession,query:MediaRequest) -> MediaReply
     needs {Win,StreamNet} fails {HttpFailure}
 {
-    check_request(session)?
+    let started=media_started(session,query)
+    check_request_since(session,started)?
     let extra=""
     let accept_range=false
     let operation=MediaOperation.Media
@@ -84,7 +89,7 @@ priv fn media_response(session:HttpSession,query:MediaRequest) -> MediaReply
                 content:.Binary,limit:if resource.key_only {16u64} else if delivery.playlist(resource) {4194304u64} else {67108864u64}}
         }
     }
-    send_media(session,request,extra,accept_range,operation)?
+    send_media(session,request,extra,accept_range,operation,started)?
 }
 
 /// A watch signed with an account is distinct from the subsequent
@@ -134,10 +139,8 @@ priv fn covers(prefix:str,path:str) -> bool {
         path.byte(prefix.len())=='/' || path.byte(prefix.len())=='?')
 }
 
-priv layer Fragments.Https(grant:Permit,cancel:u64): Fragments needs {Win,StreamNet} {
+priv layer Fragments.Https(grant:Permit,session:HttpSession): Fragments needs {Win,StreamNet} {
     fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
-        let session=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
-        defer {close_http(move session)}
         let bid=if resource.origin==.Delivery && covers(grant.scope,resource.path) {grant.bid.clone()} else {""}
         let query=MediaRequest.Fragment {resource:resource.clone(),range:range.clone(),bid}
         let reply=try {media_response(session,query)?} catch {e=>fail fragment_problem(e)}
@@ -159,7 +162,11 @@ priv fn stream_worker(block:u64) needs {Win,StreamNet,Cng,std.Unsafe} fails {bro
     if !browse.watch_id(q.id) || cancelled(cancel) {fail .Cancelled}
     let grant=permit_stream(q,cancel)?
     let comments=grant.comments.take()
-    provide {Fragments.Https(grant,cancel)} {serve_stream(block,grant.root,q.notice,move comments)?}
+    // Keep one session for this permit only, separate from login/watch
+    // traffic. Each request still sets its own host, scope and headers.
+    let session=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
+    defer {close_http(move session)}
+    provide {Fragments.Https(grant,session)} {serve_stream(block,grant.root,q.notice,move comments)?}
 }
 
 test "only the signed watch 401 is login evidence, never a permit or CDN status" {
@@ -174,14 +181,14 @@ test "only the signed watch 401 is login evidence, never a permit or CDN status"
 
 /// RFC 8216 section 5.1 requires exactly sixteen binary octets. Check EOF
 /// even without a Content-Length and wipe the buffer on every error.
-priv fn read_identity(session:HttpSession,req:u64) -> Vec<u8> needs {Win} fails {HttpFailure} {
+priv fn read_identity(session:HttpSession,req:u64,started:u64) -> Vec<u8> needs {Win} fails {HttpFailure} {
     let expected=response_length(req,16)?
     if expected is .Some(length) && length!=16 {fail .Truncated}
     let bytes=Vec.filled<u8>(17,0)
     errdefer {bytes.zeroize()}
     let used=0u64
     loop {
-        check_request(session)?
+        check_request_since(session,started)?
         let n:[u32;1]=[0]
         if Win.read(req,mut bytes[used..17],(17-used).to_u32(),mut n)==0 {fail native_http_failure(.Read)}
         if n[0]==0 {break}

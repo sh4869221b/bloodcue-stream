@@ -59,7 +59,18 @@ priv fn session_key(t:delivery.Routes,slot:u64,mut keys:IdentityKeys) -> u64
     handle[0]
 }
 
-priv fn identity_part(t:delivery.Routes,mut keys:IdentityKeys,slot:u64,vector:[u8;16],ciphertext:[u8]) -> Vec<u8>
+// Keep room for a typical separate AAC track without doubling the
+// much larger video buffer on append. Only the ciphertext length is
+// initialized or passed to CNG. Larger tracks still grow normally.
+priv fn segment_buffer(n:u64,video_slot:u64) -> Vec<u8> {
+    if video_slot<=n {return Vec.filled<u8>(n,0)}
+    let capacity=std.num.min(67108864u64,std.num.min(video_slot,n+65536))
+    let bytes=Vec.with_capacity<u8>(capacity)
+    bytes.resize_u8(n,0)
+    move bytes
+}
+
+priv fn identity_part(t:delivery.Routes,mut keys:IdentityKeys,slot:u64,vector:[u8;16],ciphertext:[u8],video_slot:u64) -> Vec<u8>
     needs {Fragments,Win,Cng} fails {browse.Failure}
 {
     if ciphertext.len()==0 || ciphertext.len()>67108864 || ciphertext.len()%16!=0 {fail .Invalid}
@@ -68,7 +79,7 @@ priv fn identity_part(t:delivery.Routes,mut keys:IdentityKeys,slot:u64,vector:[u
     // value on every segment and every random-access read.
     let iv=vector
     let n=ciphertext.len().to_u32()
-    let bytes=Vec.filled<u8>(ciphertext.len(),0)
+    let bytes=segment_buffer(ciphertext.len(),video_slot)
     errdefer {bytes.zeroize()}
     let written:[u32;1]=[0]
     let block_padding=1u32
@@ -76,4 +87,15 @@ priv fn identity_part(t:delivery.Routes,mut keys:IdentityKeys,slot:u64,vector:[u
         written[0]==0 || written[0]>=n || n-written[0]>16 {fail .Invalid}
     bytes.truncate_zeroize(written[0].to_u64())
     move bytes
+}
+
+test "split movie buffer exposes just the CNG output and accepts audio beyond the hint" {
+    let video=segment_buffer(4096,262144)
+    assert video.len()==4096 && video[0]==0 && video[4095]==0
+    video[0]=9
+    video[4087]=11
+    video.truncate_zeroize(4088)
+    video.push_bytes(Vec.filled<u8>(81920,27))
+    assert video.len()==86008 && video[0]==9 && video[4087]==11 && video[4088]==27 && video[86007]==27
+    assert segment_buffer(4096,0).len()==4096 && segment_buffer(4096,4090).len()==4096
 }
