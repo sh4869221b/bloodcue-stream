@@ -1,6 +1,6 @@
 namespace player
 
-priv fn stream_probe() -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+priv fn stream_probe() -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     let q=launch() ?? return 1u8
     if !q.explicit || !basename(parent_dir(q.profile)).starts_with("BloodCueStreamProbe-") || !q.demo {return 1u8}
     let fixture_port=env("BLOODCUE_IDENTITY_PORT")
@@ -23,5 +23,5 @@ priv fn stream_probe() -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     probe_contract(q)
 }
 pub fn main() -> u8 {
-    provide {std.Unsafe} {provide {Win,Callbacks,Com} {stream_probe()}}
+    provide {std.Unsafe} {provide {Win,Callbacks,Com,FrameRead} {stream_probe()}}
 }

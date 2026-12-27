@@ -67,8 +67,8 @@ jobs:
         run: |
           # Use the same opt-in diagnostic entry in the two probes. The
           # reference application's sources and its Core pin stay pristine.
-          cp bloodcue-core/tests/shared/daily_probe.blood before/tests/stream/
-          sed -i '/if env("BLOODCUE_CONTRACT")/i\    if env("BLOODCUE_DAILY")=="1" {return probe_daily(q)}' before/tests/stream/entry.blood
+          cp bloodcue-core/tests/shared/{daily_probe,frame_read}.blood before/tests/stream/
+          cp tests/stream/entry.blood before/tests/stream/
           (cd before && ./build.sh --probe)
           cp before/rebuild-*/BloodCueStreamProbe.exe dist/ReferenceProbe.exe
           echo "sha256=$(sha256sum dist/ReferenceProbe.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
