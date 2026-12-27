@@ -22,6 +22,12 @@ DRM のライセンス処理、SAMPLE-AES、他の鍵形式、セッション鍵
 
 認証済みの現在コメントは表示専用です。保存する場合は **公開コメントを再取得** で公開分を取得できます。過去分の目標は初期状態で 0 件です。有効にした場合は別に確認した公開分を起点に、過去分を同じログインでだけ読める保護ファイルへ保存します。
 
+## 開発版の設定
+
+- **一般** で、設定・概要欄・コメント一覧などを開いている間の一時停止を選べます。初期状態では移動・サイズ変更中も再生を続けます。
+- **過去・ログイン** で、過去分の取得間隔を 30～300 秒（既定 60 秒）に変更できます。サーバーの待機指定が優先されます。
+- **コメント → 共有NG** は既定で無効です。弱・中・強を切り替えると、再取得せずに弾幕・一覧・密度へ反映します。
+
 ## インストール
 
 [配布ページ](https://github.com/sh4869221b/bloodcue-stream/releases/tag/v0.1.4) の `BloodCue-Stream-win-x64.zip` と `SHA256SUMS.txt` を照合して新しいフォルダーに展開します。[Scoop バケット](https://github.com/sh4869221b/scoop-bucket) に登録後は `scoop install sh4869221b/bloodcue-stream` でも導入できます。インストール済みの場合はアプリを終了し、`scoop update bloodcue-stream` を実行します。Local とは別の設定とログイン状態を使います。
@@ -37,6 +43,6 @@ $trial = Join-Path $env:LOCALAPPDATA ('BloodCue-Trial-Stream-' + [guid]::NewGuid
 
 ## 開発
 
-[BloodCue Core](https://github.com/sh4869221b/bloodcue-core/blob/1b7207e2e1b1b7661feddf771f56ce339fa90a31/README.md) の [v0.1.2](https://github.com/sh4869221b/bloodcue-core/releases/tag/v0.1.2)（`1b7207e2e1b1b7661feddf771f56ce339fa90a31`）をサブモジュールとして固定しています。両製品が共通の再生経路、音程保持、UI、テーマ、コメント管理と認証処理を使います。Blood 0.0.24 と Zig 0.14.1 でビルドします。実環境でのログイン、実配信・過去コメント、聴感、IME、実際のごみ箱の動作は自動検査の保証外です。
+[BloodCue Core](https://github.com/sh4869221b/bloodcue-core/blob/1b7207e2e1b1b7661feddf771f56ce339fa90a31/README.md) の開発版（`1b7207e2e1b1b7661feddf771f56ce339fa90a31`）をサブモジュールとして固定しています。両製品が共通の再生経路、音程保持、UI、テーマ、コメント管理と認証処理を使います。Blood 0.0.24 と Zig 0.14.1 でビルドします。実環境でのログイン、実配信・過去コメント、聴感、IME、実際のごみ箱の動作は自動検査の保証外です。
 
 [操作ガイド](https://github.com/sh4869221b/bloodcue-core/blob/1b7207e2e1b1b7661feddf771f56ce339fa90a31/GUIDE.md) · [設計](https://github.com/sh4869221b/bloodcue-core/blob/1b7207e2e1b1b7661feddf771f56ce339fa90a31/docs/BLOOD.md) · [性能測定・比較手順](https://github.com/sh4869221b/bloodcue-core/blob/1b7207e2e1b1b7661feddf771f56ce339fa90a31/docs/PERFORMANCE.md) · [実機確認票](https://github.com/sh4869221b/bloodcue-core/blob/1b7207e2e1b1b7661feddf771f56ce339fa90a31/docs/NUCBOX.md) · [利用条件](LICENSE.md) · [第三者表記](NOTICES.md) · [BloodCue Local](https://github.com/sh4869221b/bloodcue-local)
