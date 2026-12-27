@@ -69,7 +69,11 @@ jobs:
           # reference application's sources and its Core pin stay pristine.
           cp bloodcue-core/tests/shared/{daily_probe,frame_read}.blood before/tests/stream/
           cp tests/stream/entry.blood before/tests/stream/
-          (cd before && ./build.sh --probe)
+          # Load the historical checkout's verified toolchain for this probe only.
+          reference_env="$(mktemp)"
+          GITHUB_ENV="$reference_env" before/bloodcue-core/tools/ci-toolchain.sh
+          mapfile -t reference_tools < "$reference_env"
+          (cd before && env "${reference_tools[@]}" ./build.sh --probe)
           cp before/rebuild-*/BloodCueStreamProbe.exe dist/ReferenceProbe.exe
           echo "sha256=$(sha256sum dist/ReferenceProbe.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           python3 tests/hls_probe.py --generate dist/daily-hls --hd dist/daily-motion.mp4
