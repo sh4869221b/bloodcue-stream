@@ -1,6 +1,6 @@
 # Stream の機能と共通仕様
 
-[機能対照表の全文](https://github.com/sh4869221b/bloodcue-core/blob/2505f4cda13dcb6c72b466999ee6f76eba4b3381/docs/PARITY.md) は実際に固定した Core と同じコミットです。Niconeon と Desktop MyGo の各挙動、採用した契約と異なる理由をまとめています。[実装の担当範囲](https://github.com/sh4869221b/bloodcue-core/blob/2505f4cda13dcb6c72b466999ee6f76eba4b3381/docs/BLOOD.md) と [関連 Issue](https://github.com/sh4869221b/bloodcue-core/blob/2505f4cda13dcb6c72b466999ee6f76eba4b3381/docs/ISSUES.md) も参照してください。
+[機能対照表の全文](https://github.com/sh4869221b/bloodcue-core/blob/937c76a621a26512ae3a53a14088147f108b0d54/docs/PARITY.md) は実際に固定した Core と同じコミットです。Niconeon と Desktop MyGo の各挙動、採用した契約と異なる理由をまとめています。[実装の担当範囲](https://github.com/sh4869221b/bloodcue-core/blob/937c76a621a26512ae3a53a14088147f108b0d54/docs/BLOOD.md) と [関連 Issue](https://github.com/sh4869221b/bloodcue-core/blob/937c76a621a26512ae3a53a14088147f108b0d54/docs/ISSUES.md) も参照してください。
 
 | 操作 | 両アプリの動作 |
 | --- | --- |
@@ -14,4 +14,4 @@
 
 Stream は自己の非公開一覧を失効時に破棄します。期限切れに見えても、一般の 403、通信障害、視聴許可の拒否はログイン失効の根拠になりません。配信の失効は視聴権限を再確認して再接続します。
 
-両アプリとも [共通検査](https://github.com/sh4869221b/bloodcue-core/blob/2505f4cda13dcb6c72b466999ee6f76eba4b3381/tests/shared/contract.blood) と [認証の境界検査](https://github.com/sh4869221b/bloodcue-core/blob/2505f4cda13dcb6c72b466999ee6f76eba4b3381/tests/official-page.test.mjs) を実行します。
+両アプリとも [共通検査](https://github.com/sh4869221b/bloodcue-core/blob/937c76a621a26512ae3a53a14088147f108b0d54/tests/shared/contract.blood) と [認証の境界検査](https://github.com/sh4869221b/bloodcue-core/blob/937c76a621a26512ae3a53a14088147f108b0d54/tests/official-page.test.mjs) を実行します。
