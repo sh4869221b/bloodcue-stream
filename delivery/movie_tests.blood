@@ -177,3 +177,55 @@ priv fn fixture_clock(track: u64, scale: u64, edit: u64, wide: bool) -> Option<T
     atom(mut data, "trak", payload)
     media_clock(data, track)
 }
+
+test "mixed timescales preserve edited track offsets when fragments are revisited" (seed: u64, mut tape: std.Tape) {
+    let video_scales = [90000u64, 24000, 30000, 1000]
+    let audio_scales = [44100u64, 48000, 32000]
+    let vs = video_scales[tape.uint_span(0, 3)]
+    let ascale = audio_scales[tape.uint_span(0, 2)]
+    // Construct whole seconds and fractions separately. Even when the absolute
+    // product would exceed u64, both reference cross-products fit exactly.
+    let wide = seed % 2 == 0
+    let epoch = tape.uint_span(1, 600) + if wide { 10000000000u64 } else { 0u64 }
+    let vf = tape.uint_span(0, vs - 1)
+    let af = tape.uint_span(0, ascale - 1)
+    let ve = if seed % 3 == 0 { tape.uint_span(1, 3000) } else { 0u64 }
+    let ae = if seed % 3 == 1 { tape.uint_span(1, 2048) } else { 0u64 }
+    let video = epoch * vs + vf + ve
+    let audio = epoch * ascale + af + ae
+    let anchored = seed % 5 == 3
+    let clocks: Vec<TrackClock> = [
+        fixture_clock(1, vs, if anchored { video } else { ve }, wide).get()?,
+        fixture_clock(2, ascale, ae, wide).get()?
+    ]
+    let opening: Vec<u8> = []
+    clock_fixture(mut opening, 1, video, wide)
+    clock_fixture(mut opening, 2, audio, wide)
+    assert identify_origin(mut clocks, opening)
+    // Truncate the common offset toward zero. The relative error must be
+    // strictly less than one tick of the track requiring a conversion.
+    let common = std.num.min(vf * ascale, af * vs)
+    let vshift = if anchored { 0u64 } else { epoch * vs + common / ascale }
+    let ashift = if anchored { 0u64 } else { epoch * ascale + common / vs }
+    assert clocks[0].shift == vshift && clocks[1].shift == ashift
+    let later = tape.uint_span(8, 60)
+    let near = tape.uint_span(1, 7)
+    for delta in [0u64, later, near, later, 0, near] {
+        // Each request starts with its original bytes, just like a relay
+        // refetch. Only tfdt may change, even after a backward seek.
+        let raw: Vec<u8> = []
+        clock_fixture(mut raw, 1, video + delta * vs, wide)
+        clock_fixture(mut raw, 2, audio + delta * ascale, wide)
+        let expected: Vec<u8> = []
+        clock_fixture(mut expected, 1, video - vshift + delta * vs, wide)
+        clock_fixture(mut expected, 2, audio - ashift + delta * ascale, wide)
+        assert map_origin(clocks, mut raw) && raw == expected
+        if !anchored {
+            let mapped = stamps(raw).get()?
+            let v = (mapped[0].value - ve - delta * vs) * ascale + af * vs
+            let a = (mapped[1].value - ae - delta * ascale) * vs + vf * ascale
+            let tolerance = if vf * ascale < af * vs { vs } else { ascale }
+            assert std.num.max(v, a) - std.num.min(v, a) < tolerance
+        }
+    }
+}
