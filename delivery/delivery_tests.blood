@@ -85,3 +85,70 @@ test "HTTP reads require exact route, authority, method and a single bounded ran
     assert valid_range("bytes=-5") && valid_range("bytes=5-") && !valid_range("bytes=-0")
     assert content_range("bytes 2-4/5",3) && !content_range("bytes 2-4/4",3)
 }
+
+@derive(std.Json)
+priv struct ChoiceFixture { id: str, qualityLevel: u64, isAvailable: bool }
+
+priv fn choices(mut tape: std.Tape, prefix: str, mode: u64) -> Vec<ChoiceFixture> {
+    let rows: Vec<ChoiceFixture> = []
+    if mode == 0 { return rows }
+    let count = tape.uint_span(3, 10)
+    for i in 0..count {
+        let key = tape.uint_span(1, 5)
+        let level = if mode == 2 { 2u64 } else { tape.uint_span(0, 4) }
+        let ready = mode != 1 && (mode == 2 || tape.pick(3) > 0)
+        rows.push(ChoiceFixture { id: "$prefix$key", qualityLevel: level, isAvailable: ready })
+    }
+    // Disabled duplicates cannot reserve an ID. Later available duplicates
+    // cannot improve the first available rank.
+    if mode >= 3 {
+        for level in [0u64, 4, 1] {
+            rows.push(ChoiceFixture { id: "${prefix}6", qualityLevel: level, isAvailable: level != 0 })
+        }
+    }
+    move rows
+}
+
+priv fn expected_tracks(rows: [ChoiceFixture]) -> Vec<str> {
+    // Select sequentially by level and input position, looking back for
+    // the first available ID without a rank key, sort or hash table.
+    let ordered: Vec<str> = []
+    for level in 0..5u64 {
+        for i in 0..rows.len() {
+            let row = rows[i]
+            if !row.isAvailable || row.qualityLevel != level { continue }
+            let repeated = false
+            for j in 0..i {
+                if rows[j].isAvailable && rows[j].id == row.id { repeated = true }
+            }
+            if !repeated { ordered.push(row.id.clone()) }
+        }
+    }
+    move ordered
+}
+
+test "quality selection follows first available IDs and stable ties on both tracks" (seed: u64, mut tape: std.Tape) {
+    let videos = choices(mut tape, "v", seed % 8)
+    let audios = choices(mut tape, "a", (seed % 8 * 7 + 4) % 8)
+    let v = expected_tracks(videos)
+    let a = expected_tracks(audios)
+    let input = "{\"videos\":${std.json.encode(videos)},\"audios\":${std.json.encode(audios)},\"accessRightKey\":\"test\"}"
+    let doc = "{\"meta\":{\"status\":200},\"data\":{\"video\":{\"id\":\"sm9\"},\"media\":{\"domand\":$input},\"client\":{\"watchTrackId\":\"test\"}}}"
+    let pairs: Vec<Vec<str>> = []
+    for vi in v {
+        for ai in a { pairs.push([vi.clone(), ai.clone()]) }
+    }
+    for quality in [Quality.Auto, .Economy, .Highest] {
+        let reply = access(doc, "sm9", quality)?
+        if pairs.len() == 0 {
+            assert reply is .None
+            continue
+        }
+        let expected = match quality {
+            .Auto => std.json.encode(pairs)
+            .Economy => "[${std.json.encode(pairs[0])}]"
+            .Highest => "[${std.json.encode(pairs[pairs.len() - 1])}]"
+        }
+        assert reply.get()?.body == "{\"outputs\":$expected}"
+    }
+}
