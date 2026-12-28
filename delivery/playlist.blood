@@ -25,8 +25,7 @@ priv fn reference(t:Routes,i:u64) -> str {
 }
 priv fn register(mut t:Routes,r:Resource) -> Option<str> {
     let url="${hostname(r.origin)}${r.path}"
-    if t.by_uri.get_view(url) is .Some(k) {
-        let i=k.to_owned()
+    if t.by_uri.get_cloned_str(url) is .Some(i) {
         if t.items[i].key_only!=r.key_only {return .None}
         return .Some(reference(t,i))
     }
