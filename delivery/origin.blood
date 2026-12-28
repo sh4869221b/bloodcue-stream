@@ -206,10 +206,10 @@ test "mixed timescales preserve edited track offsets when fragments are revisite
     let ae = if seed % 3 == 1 { tape.uint_span(1, 2048) } else { 0u64 }
     let video = epoch * vs + vf + ve
     let audio = epoch * ascale + af + ae
-    let anchored = seed % 4 == 3
+    let anchored = seed % 5 == 3
     let clocks: Vec<TrackClock> = [
-        TrackClock { track: 1, scale: vs, edit: if anchored { video } else { ve } },
-        TrackClock { track: 2, scale: ascale, edit: ae }
+        fixture_clock(1, vs, if anchored { video } else { ve }, wide).get()?,
+        fixture_clock(2, ascale, ae, wide).get()?
     ]
     let opening: Vec<u8> = []
     clock_fixture(mut opening, 1, video, wide)

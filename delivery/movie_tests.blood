@@ -147,3 +147,33 @@ test "renditions borrow canonical lines and trim only the independent tag" {
         assert rendition(t, raw.replace("#EXTINF:0.021333,", "#EXT-X-ENDLIST")) is .None
     }
 }
+
+// Build the actual mdhd / elst path used by the movie reader. An empty
+// edit precedes a real edit, including when its media time is 64 bits.
+priv fn fixture_clock(track: u64, scale: u64, edit: u64, wide: bool) -> Option<TrackClock> {
+    let fields = Vec.filled<u8>(if wide { 32u64 } else { 24u64 }, 0)
+    if wide { fields[0] = 1 }
+    put(mut fields, if wide { 20u64 } else { 12u64 }, scale)
+    let mdia: Vec<u8> = []
+    atom(mut mdia, "mdhd", fields)
+    let payload: Vec<u8> = []
+    atom(mut payload, "mdia", mdia)
+    if edit != 0 {
+        let list: Vec<u8> = []
+        word(mut list, if wide { 0x01000000u64 } else { 0u64 })
+        word(mut list, 2)
+        for start in [0xffffffffffffffffu64, edit] {
+            if wide { word(mut list, 0) }
+            word(mut list, 1000)
+            if wide { word(mut list, start >> 32) }
+            word(mut list, start)
+            word(mut list, 0x10000)
+        }
+        let edts: Vec<u8> = []
+        atom(mut edts, "elst", list)
+        atom(mut payload, "edts", edts)
+    }
+    let data: Vec<u8> = []
+    atom(mut data, "trak", payload)
+    media_clock(data, track)
+}
