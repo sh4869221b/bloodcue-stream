@@ -141,3 +141,75 @@ test "a long audio part has space at low aggregate bandwidth without inflating a
     }
     assert group_index(plan.groups,cursor) is .None
 }
+
+priv fn cuts(mut tape: std.Tape, length: u64, base: u64, width: u64) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    let start = 0u64
+    while start < length {
+        let duration = std.num.min(tape.uint_span(width, 2 * width), length - start)
+        parts.push(Part { index: base + parts.len(), start, duration })
+        start += duration
+    }
+    parts
+}
+
+// Reference the original half-open intervals, without using slot or sidx boundaries.
+priv fn covering(parts: [Part], at: u64) -> Option<u64> {
+    for i in 0..parts.len() {
+        if parts[i].start <= at && at < parts[i].start + parts[i].duration { return .Some(i) }
+    }
+    .None
+}
+
+test "uneven HLS seek points retain the covering audio and video in both directions" (seed: u64, mut tape: std.Tape) {
+    let length = tape.uint_span(4, 11) * 1000000 + tape.uint_span(1, 999999)
+    let video = cuts(mut tape, length, 1, 1000000)
+    let audio = cuts(mut tape, length, 100, if seed % 2 == 0 { 500000u64 } else { 3000000u64 })
+    let plan = seek_plan(video, audio).get()?
+    assert plan.groups.len() == video.len()
+    let cursor = 0u64
+    for i in 0..video.len() {
+        let group = plan.groups[i]
+        assert group.video == video[i].index && group.first == cursor && group.end >= cursor
+        cursor = group.end
+    }
+    assert cursor == audio.len()
+    let visits: Vec<u64> = [0u64, length - 1, length, tape.uint_span(0, length)]
+    for parts in [video.clone(), audio.clone()] {
+        for i in 1..parts.len() {
+            let cut = parts[i].start
+            visits.push(cut - 1)
+            visits.push(cut)
+            visits.push(cut + 1)
+        }
+    }
+    for k in 0..2 * visits.len() {
+        let at = visits[if k < visits.len() { k } else { 2 * visits.len() - 1 - k }]
+        let picture = covering(video, at)
+        let sound = covering(audio, at)
+        let from = 0u64
+        let start = 0u64
+        let hits = 0u64
+        for span in plan.spans {
+            let end = from + span.slots
+            if start <= at && at < start + span.duration {
+                hits += 1
+                let v = picture.get()?
+                let a = sound.get()?
+                assert from <= v && v < end
+                assert start == video[from].start
+                assert start + span.duration == video[end - 1].start + video[end - 1].duration
+                // A crossing audio part can be in a later slot. Reading forward
+                // from this span must still reach it, including at the first tick.
+                let group = plan.groups[from]
+                assert group.first <= a && a < cursor
+                assert covering(audio, start) == .Some(group.first) && group.first < group.end
+            }
+            from = end
+            start += span.duration
+        }
+        assert from == video.len() && start == length
+        if at == length { assert hits == 0 && picture is .None && sound is .None }
+        else { assert hits == 1 }
+    }
+}
