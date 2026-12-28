@@ -117,3 +117,33 @@ test "byte time entries never assert a type 1 SAP without sample evidence" {
     let tagged="#EXTM3U\r\n#EXT-X-INDEPENDENT-SEGMENTS\r\n"
     assert sap_flags(independent_segments(tagged))==0x80000000
 }
+
+test "renditions borrow canonical lines and trim only the independent tag" {
+    let root = initial(TEST_ROOT).get()?
+    let tag = "#EXT-X-INDEPENDENT-SEGMENTS"
+    for ext in ["cmfv", "cmfa"] {
+        let t = routes(root, 45300, TEST_KEY).get()?
+        let source = "#EXTM3U\n#EXT-X-MAP:URI=\"init.$ext\"\n#EXTINF:2.005333,\na.$ext\n#EXTINF:0.021333,\nb.$ext\n#EXT-X-ENDLIST"
+        let raw = rewrite(mut t, root, source).get()?
+        assert !independent_segments(raw) && !rendition(t, raw).get()?.independent
+        for input in [source.replace("\n","\r\n"), "$source\n", "$source\r\n\r\n"] {
+            let canonical = rewrite(mut t, root, input).get()?
+            for doc in ["$tag\n$canonical", "$canonical\n$tag \r\n", canonical.replace("#EXTINF:0", "$tag\n#EXTINF:0")] {
+                let r = rendition(t, doc).get()?
+                assert independent_segments(doc) && r.independent && r.init == 1 && r.init_protection == .Clear
+                assert r.parts.len() == 2 && r.duration == 2026666
+                assert r.parts[0].start == 0 && r.parts[0].duration == 2005333 && r.parts[0].index == 2
+                assert r.parts[1].start == 2005333 && r.parts[1].duration == 21333 && r.parts[1].index == 3
+                assert r.parts[0].protection == .Clear && r.parts[1].protection == .Clear
+            }
+        }
+        assert independent_segments("$raw\n  $tag \r\n")
+        assert rendition(t, "$raw\n  $tag \r\n") is .None
+        // Raw CRs in a route or end tag cannot be silently removed here.
+        assert rendition(t, raw.replace("\n", "\r\n")) is .None
+        assert rendition(t, "$raw\r") is .None
+        assert rendition(t, raw.replace("#EXT-X-ENDLIST", "")) is .None
+        assert rendition(t, raw.replace("#EXTINF:2.005333,", "#EXTINF:0,")) is .None
+        assert rendition(t, raw.replace("#EXTINF:0.021333,", "#EXT-X-ENDLIST")) is .None
+    }
+}
