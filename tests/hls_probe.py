@@ -157,11 +157,14 @@ def launch(args, control=False):
             args.engine = True
         env = dict(os.environ, BLOODCUE_HLS_END="1" if args.whole else "0",
                    BLOODCUE_RELAY="0" if args.engine else "1",
+                   BLOODCUE_HLS_STALL_MS=str(args.stall_ms or 0),
                    BLOODCUE_ENGINE="decode" if args.decode else "1" if args.engine else "0", BLOOD_TRACE="1")
         if args.whole:
             env["BLOOD_POC_SPEED"] = args.whole
         if args.journey:
             env.update(BLOODCUE_PROFILE_STEP="play", BLOODCUE_TEST_DIR=path)
+            if args.stall_ms:
+                env["BLOODCUE_ENGINE"] = "stall"
             if protected:
                 env["BLOODCUE_EXPIRE_KEY"] = "1"
         if args.engine and not windows and "127.0.0.1" in env.get("no_proxy", "").split(","):
@@ -191,6 +194,8 @@ def launch(args, control=False):
                             "journey=quality-rejected-kept-old-playback", "journey=logout-stopped-stream-no-browser"}
                 if protected:
                     required.update({"journey=expired-key-grant", "journey=identity-session"})
+                if args.stall_ms:
+                    required.update({"engine=synthetic-pcm-clock", "journey=delayed-refresh-cancelled"})
                 # Each playback grant is preceded by exactly one watch, including
                 # quality changes and retries. Ordinary comments must reuse it.
                 for audience in ("guest", "signed"):
@@ -198,6 +203,22 @@ def launch(args, control=False):
                     grants = status.count("journey=public-grant" if audience == "guest" else "journey=signed-grant")
                     if not grants or grants != watches:
                         raise RuntimeError(f"Unexpected {audience} watch count {watches} for {grants} grants")
+            if args.stall_ms:
+                fragments, motions = [], []
+                for line in completed.stdout.splitlines():
+                    if re.fullmatch(rb"probe=pcm-clock-[a-z0-9-]+", line):
+                        print(line.decode("ascii"))
+                    if not re.fullmatch(rb"cost=(?:fragment|hls)(?: [a-z_]+=(?:true|false|\d+))+", line):
+                        continue
+                    print(line.decode("ascii"))
+                    values = {k: int(n) for k, n in re.findall(rb"([a-z_]+)=(\d+)", line)}
+                    if values[b"delay_ms"] == args.stall_ms:
+                        (motions if line.startswith(b"cost=hls ") else fragments).append(values)
+                if not fragments or min(f[b"elapsed_us"] for f in fragments) < args.stall_ms * 1000:
+                    raise RuntimeError(f"Delayed media fragment missing, status {completed.returncode}")
+                if args.journey and not any(f[b"begin_us"] <= m[b"first_us"] < m[b"cancel_us"] < f[b"end_us"]
+                                            for f in fragments for m in motions):
+                    raise RuntimeError(f"Cancellation did not overlap fragment delivery, status {completed.returncode}")
             if completed.returncode or not required.issubset(status) or "engine=unavailable-preserved-reader-voice-surface" in status:
                 raise RuntimeError(f"Streaming probe incomplete, status {completed.returncode}")
             return
@@ -243,7 +264,11 @@ if __name__ == "__main__":
     p.add_argument("--engine", action="store_true", help="Require actual Windows HLS playback")
     mode.add_argument("--whole", choices=["1","2"], help="Play HLS to completion at 1x or 2x for loopback verification")
     p.add_argument("--fixture", type=Path)
+    p.add_argument("--stall-ms", type=int, choices=[300, 700],
+                   help="Delay a real fragment in --decode, or test --journey with a synthetic PCM sink and cancellation")
     opts = p.parse_args()
+    if opts.stall_ms and not (opts.decode or opts.journey):
+        p.error("--stall-ms requires --decode or --journey")
     if opts.generate:
         fixture(opts.generate.resolve(), identity=True, hd=opts.hd)
     elif opts.exe:

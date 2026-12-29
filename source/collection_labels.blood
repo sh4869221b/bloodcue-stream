@@ -54,7 +54,7 @@ priv fn complete_pin(mut app:App,v:browse.Visit) needs {Win} {
     let .Some(i)=saved_index(app.shelf.data.pins,item.locator) else {return}
     let next=app.shelf.data.clone()
     next.pins[i]=move item
-    if !publish_shelf(mut app.shelf,move next,true) {tell(mut app.m,LIBRARY_ERROR,true)}
+    if !publish_shelf(mut app.shelf,move next) {tell(mut app.m,LIBRARY_ERROR,true)}
     refresh_dialogs(mut app)
 }
 

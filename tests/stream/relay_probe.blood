@@ -1,5 +1,39 @@
 namespace player
 
+// Signal the native test window only once the relay really asks for the
+// first video fragment of a replacement. A slow open can otherwise make
+// an early Escape cancel the request before it reaches the fixture.
+priv fn fragment_started() -> u64 needs {Win} {
+    let directory=env("BLOODCUE_TEST_DIR")
+    if !basename(directory).starts_with("BloodCueStreamProbe-Hls-") {return 0}
+    let name=wide("Local\\${basename(directory)}")
+    let data=Win.alloc(0,name.len()*2)
+    if data==0 {return 0}
+    defer {let _=Win.free(data)}
+    Win.copy_wide(data,name,name.len()*2)
+    Win.create_event(0,1,0,data)
+}
+
+priv fn fragment_delay() -> u64 needs {Win} {
+    match env("BLOODCUE_HLS_STALL_MS") {"300"=>300u64,"700"=>700u64,_=>0u64}
+}
+priv fn delay_fragment(name:str) needs {Win} {
+    let delay=fragment_delay()
+    if delay==0 {return}
+    let journey=env("BLOODCUE_ENGINE")=="stall"
+    if journey {
+        if name!="v0.cmfv" && name!="part0.m4s" {return}
+    } else if name!="v2.cmfv" && name!="part2.m4s" {return}
+    let event=if journey {fragment_started()} else {0u64}
+    defer {if event!=0 {let _=Win.shut(event)}}
+    let start=std.perf.now_ns()
+    if event!=0 {let _=Win.signal(event)}
+    Win.sleep(delay.to_u32())
+    while std.perf.now_ns()-start<delay*1000000 {Win.sleep(1)}
+    let finish=std.perf.now_ns()
+    log("cost=fragment first=$journey delay_ms=$delay begin_us=${start/1000} end_us=${finish/1000} elapsed_us=${(finish-start)/1000}")
+}
+
 /// Test-only fragment service. Both the loopback HTTP readers and the
 /// Media Foundation smoke test pass through the production Winsock worker.
 priv fn fixture_name(path:str) -> Option<str> {
@@ -38,6 +72,7 @@ priv layer Fragments.Fixture(directory:str): Fragments needs {Win} {
     fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
         let .Some(name)=fixture_name(resource.path) else {fail .Invalid}
         if resource.key_only!=name.ends_with(".key") || (resource.key_only && range!="") {fail .Invalid}
+        delay_fragment(name)
         let data=read_bytes(join_path(directory,name),4194304,.Local) ?? fail .Invalid
         fixture_range(data,range)?
     }
