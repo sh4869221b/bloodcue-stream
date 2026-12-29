@@ -101,6 +101,7 @@ priv fn probe_journey(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if !click_option(mut app,COLUMNS,THUMB) || !app.m.lib.prefs.thumbs || !wait_picture(mut app,"sm9") {return 111u8}
     let cached=read_bytes(join_path(app.m.profile,r"thumbnails\sm9.img"),THUMB_LIMIT,.Profile) ?? return 112u8
     if cached.len()!=SAMPLE_PNG.len() || !in_window(app.s,THUMB_ID) || !no_browser(app) {return 113u8}
+    if !probe_thumbnail(mut app,0,true) {return 114u8}
     log("journey=native-signed-row-public-thumbnail")
     if !post_click(app.s,THUMB_ID,true) || !wait_playing(mut app) {return 104u8}
     if app.m.watch_id!="sm9" || app.m.demo || app.sources.live.thread==0 || app.p.t.state!=.Playing ||
