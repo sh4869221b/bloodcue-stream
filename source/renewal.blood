@@ -15,7 +15,7 @@ priv fn replace_delivery(mut app:App,choice:delivery.Quality,reconnect:bool) -> 
     let .Some(ticket)=std.mem.replace(mut app.sources.wanted,.None) else {return false}
     app.m.diagnostics.phase=if reconnect {.Reconnect} else {.Quality}
     ticket.quality=choice
-    ticket.refresh=true
+    ticket.kind=.Refresh
     ticket.renewed=reconnect
     app.sources.wanted=.Some(move ticket)
     true
@@ -33,11 +33,13 @@ priv fn notice_expired_stream(mut app:App) needs {Win,Com,std.Unsafe} {
     } else {tell(mut app.m,"配信が中断しました。設定から再接続できます",true)}
     app.s.dirty=true
 }
+priv fn relay_retry(ticket:PendingWatch,m:Model,login_held:bool) -> bool {
+    !ticket.renewed && login_held && !m.config.offline && !m.config.clear_login && !m.collection.demo
+}
 priv fn retry_relay(mut app:App,ticket:PendingWatch) needs {Win,Com,std.Unsafe} {
     cancel_open(mut app)
     drop_stage(mut app)
-    if ticket.renewed || !holds_login(app.account,app.sources.live_login) ||
-        app.m.config.offline || app.m.config.clear_login || app.m.collection.demo {
+    if !relay_retry(ticket,app.m,holds_login(app.account,app.sources.live_login)) {
         watch_failed(mut app,"再接続できませんでした。視聴条件を確認してから再試行してください")
         return
     }
@@ -45,8 +47,7 @@ priv fn retry_relay(mut app:App,ticket:PendingWatch) needs {Win,Com,std.Unsafe} 
     let .Some(retry)=std.mem.replace(mut app.sources.wanted,.None) else {return}
     app.m.diagnostics.phase=.Reconnect
     retry.quality=ticket.quality
-    retry.refresh=ticket.refresh
-    retry.public_retry=ticket.public_retry
+    retry.kind=ticket.kind
     retry.renewed=true
     app.sources.wanted=.Some(move retry)
     tell(mut app.m,"新しい配信先に接続しています…",false)

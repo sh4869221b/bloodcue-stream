@@ -1,0 +1,39 @@
+namespace player
+
+@derive(Copy)
+priv enum FragmentAnswer { Playlist, Media, BadUtf8, Partial, Unavailable }
+priv const TEST_PLAYLIST:str="#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.5,\npart.m4s\n#EXT-X-ENDLIST"
+
+priv layer Fragments.Scripted(answer:FragmentAnswer): Fragments {
+    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
+        match answer {
+            .Playlist => MediaChunk {data:std.bytes.of_str(TEST_PLAYLIST)}
+            .Media => MediaChunk {data:[0u8,2,128,255]}
+            .BadUtf8 => MediaChunk {data:[255u8]}
+            .Partial => MediaChunk {data:std.bytes.of_str(TEST_PLAYLIST),range:"bytes 0-1/8"}
+            .Unavailable => fail .Unavailable
+        }
+    }
+}
+
+priv fn scripted_playlist(mut t:delivery.Routes,answer:FragmentAnswer) -> Result<str,browse.Failure> {
+    provide {Fragments.Scripted(answer)} {try playlist_text(mut t,0)}
+}
+
+priv fn scripted_media(mut t:delivery.Routes,index:u64) -> MediaChunk fails {browse.Failure} {
+    provide {Fragments.Scripted(.Media)} {obtain(mut t,delivery.Read {index,head:false,range:""})?}
+}
+
+test "fragment layer transfers rewritten playlists and ordinary media bytes" {
+    let root=delivery.initial("https://delivery.domand.nicovideo.jp/sample.m3u8").get()?
+    let t=delivery.routes(root,12345,std.text.repeat("a",48)).get()?
+    let .Ok(raw)=scripted_playlist(mut t,.Playlist) else {assert false;return}
+    let video=delivery.rendition(t,raw).get()?
+    assert video.parts.len()==1 && video.duration==2500000
+    assert raw.contains(delivery.link(t,video.parts[0].index))
+    let media=scripted_media(mut t,video.parts[0].index)?
+    assert media.data==[0u8,2,128,255] && !media.manifest && media.mime=="video/mp4"
+    assert scripted_playlist(mut t,.BadUtf8) is .Err(.Invalid)
+    assert scripted_playlist(mut t,.Partial) is .Err(.Invalid)
+    assert scripted_playlist(mut t,.Unavailable) is .Err(.Unavailable)
+}

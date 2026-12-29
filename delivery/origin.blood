@@ -7,7 +7,7 @@ namespace delivery
 pub struct TrackClock { track:u64,scale:u64,edit:u64,shift:u64=0 }
 
 priv fn read_time(data:[u8],p:u64,wide:bool) -> u64 {
-    if wide {(be(data,p)<<32)|be(data,p+4)} else {be(data,p)}
+    if wide {std.bytes.load_u64_be(data,p)} else {be(data,p)}
 }
 
 priv fn media_clock(data:[u8],track:u64) -> Option<TrackClock> {
@@ -113,8 +113,7 @@ pub fn map_origin(clocks:[TrackClock],mut data:Vec<u8>) -> bool {
             if stamp.value<c.shift {return false}
             let value=stamp.value-c.shift
             if stamp.wide {
-                put(mut data,stamp.at,value>>32)
-                put(mut data,stamp.at+4,value)
+                data.put_u64_be(stamp.at,value)
             } else {put(mut data,stamp.at,value)}
             found=true
             break

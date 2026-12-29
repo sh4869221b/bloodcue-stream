@@ -87,9 +87,9 @@ priv fn obtain(mut t:delivery.Routes,q:delivery.Read) -> MediaChunk needs {Fragm
     let chunk=Fragments.fetch(resource,q.range)?
     if delivery.playlist(resource) || chunk.manifest {
         if chunk.range!="" {fail .Invalid}
-        let text=std.bytes.to_str(chunk.data) ?? fail .Invalid
+        let text=std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move chunk.data)) ?? fail .Invalid
         let .Some(changed)=delivery.rewrite(mut t,resource,text) else {fail .Invalid}
-        return MediaChunk {data:std.bytes.of_str(changed),mime:mime_of(".m3u8"),manifest:true}
+        return MediaChunk {data:std.text.into_bytes(move changed).into_vec(),mime:mime_of(".m3u8"),manifest:true}
     }
     if chunk.mime=="" {chunk.mime=mime_of(resource.extension)}
     if chunk.range!="" && (q.range=="" || !delivery.content_range(chunk.range,chunk.data.len())) {fail .Invalid}

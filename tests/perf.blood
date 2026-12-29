@@ -46,6 +46,36 @@ priv fn playlist_sample() -> str {
     }
     sample_result("playlist",count,span.end(),sum)
 }
+// Return the same owned bytes as the network layer, without any I/O.
+priv layer Fragments.Benchmark(text:str): Fragments {
+    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
+        MediaChunk {data:std.bytes.of_str(text),manifest:true}
+    }
+}
+
+priv fn relay_playlist_sample() -> str {
+    let root=delivery.initial("https://delivery.domand.nicovideo.jp/hls/test/index.m3u8") ?? return ""
+    let doc=std.text.Builder.new()
+    doc.push_str("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"audio/index.m3u8\",DEFAULT=YES\n")
+    for i in 0..12u64 {
+        doc.push_str("#EXT-X-STREAM-INF:BANDWIDTH=${600000+i*100000},AUDIO=\"a\"\nvideo-$i/index.m3u8\n")
+    }
+    let text=doc.finish()
+    let token=std.text.repeat("d",48)
+    let count=500u64
+    let sum=0u64
+    provide {Fragments.Benchmark(text)} {
+        let span=std.perf.Span.begin()
+        for i in 0..count {
+            let table=delivery.routes(root,45000,token) ?? {let _=span.end();return ""}
+            let raw=playlist_text(mut table,0) ?? {let _=span.end();return ""}
+            let choice=delivery.variant(table,raw) ?? {let _=span.end();return ""}
+            if choice.video!=2 || choice.audio!=1 || choice.bandwidth!=600000 {let _=span.end();return ""}
+            sum+=raw.len()+table.items.len()
+        }
+        sample_result("relay-playlist",count,span.end(),sum)
+    }
+}
 priv fn fragment_sample(name:str) -> str {
     // One 2-second moof + mdat pair at ~5 Mbit/s.
     let data:Vec<u8>=[
@@ -93,6 +123,7 @@ priv fn product_sample(name:str) -> str {
     match name {
         "search"=>catalog_sample()
         "playlist"=>playlist_sample()
+        "relay-playlist"=>relay_playlist_sample()
         "fragment"|"split"=>fragment_sample(name)
         _=>""
     }

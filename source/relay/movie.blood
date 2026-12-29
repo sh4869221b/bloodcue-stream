@@ -18,7 +18,7 @@ priv struct MovieRelay {
 priv fn playlist_text(mut t:delivery.Routes,index:u64) -> str needs {Fragments} fails {browse.Failure} {
     let chunk=obtain(mut t,delivery.Read {index,head:false,range:""})?
     if !chunk.manifest {fail .Invalid}
-    std.bytes.to_str(chunk.data) ?? fail .Invalid
+    std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move chunk.data)) ?? fail .Invalid
 }
 
 priv fn media_part(t:delivery.Routes,mut keys:IdentityKeys,index:u64,protection:delivery.Protection,video_slot:u64) -> Vec<u8>
