@@ -72,6 +72,7 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
         fail .Status(410)
     }
     let media=join_path(join_path(dir,"mock-hls"),name)
+    delay_fragment(name)
     let bytes=read_bytes(media,4194304,.Local) ?? fail .Empty
     let chunk=fixture_range(bytes,range) ?? fail .Partial
     chunk.manifest=name.ends_with(".m3u8")

@@ -40,7 +40,6 @@ priv struct SourceJobs {
     labels:Job=Job {}
     label_revision:u64=0
     stale:Vec<Job>=[]
-    store:Document=Document {}
 }
 
 priv struct Collection {
@@ -124,9 +123,9 @@ priv fn submit_search(mut app:App) needs {Win} {
 }
 
 priv fn start_source(mut app:App, q:Launch) needs {Win} {
-    app.sources.store=open_doc(join_path(q.profile,"stream.json"),8192)
-    app.m.collection.prefs=load_stream(mut app.sources.store)
-    if !app.sources.store.writable {tell(mut app.m,"配信の設定を確認できないため、上書きしません",true)}
+    app.source_store=open_doc(join_path(q.profile,"stream.json"),8192)
+    app.m.collection.prefs=load_stream(mut app.source_store)
+    if !app.source_store.writable {tell(mut app.m,"配信の設定を確認できないため、上書きしません",true)}
     if q.demo {
         app.m.collection.demo=true
         visit(mut app,browse.Route {section:.Search,key:"同期テスト"})
@@ -142,7 +141,7 @@ priv fn start_source(mut app:App, q:Launch) needs {Win} {
     }
 }
 
-priv fn save_source(mut app:App) needs {Win} {
+priv fn capture_source(mut app:App) -> str needs {Win} {
     if !app.m.config.resume {
         app.m.collection.prefs.last_id=""
         app.m.collection.prefs.last_time=0
@@ -150,10 +149,8 @@ priv fn save_source(mut app:App) needs {Win} {
         app.m.collection.prefs.last_id=app.m.watch_id.clone()
         app.m.collection.prefs.last_time=if app.p.t.state==.Ended {0u64} else {std.num.min(LIMIT,app.p.t.media)}
     }
-    if app.sources.store.writable && !app.m.collection.demo &&
-        !save_doc(mut app.sources.store,std.json.encode(app.m.collection.prefs)) {
-        tell(mut app.m,"配信の設定は変更されているため保存できません",true)
-    }
+    if app.source_store.writable && !app.m.collection.demo {std.json.encode(app.m.collection.prefs)}
+    else {""}
 }
 priv fn show_collection(mut app:App) needs {Win} {
     if !app.m.lib.loaded && !app.m.lib.loading {app.m.lib.error=""}

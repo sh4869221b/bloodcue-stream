@@ -1,5 +1,47 @@
 namespace player
 
+priv fn cancel_slow_delivery(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let delay=fragment_delay()
+    let event=fragment_started()
+    if event==0 {return false}
+    defer {let _=Win.shut(event)}
+    if delay==0 || !advance_test(mut app,700) || app.p.a.master!=0 || !probe_pcm_progress(app.p) {return false}
+    let voice=app.p.a.voice
+    let reader=app.p.v.reader
+    let relay=app.sources.live.thread
+    let revision=app.flow.revision
+    let texture=app.g.surface.texture
+    let began=std.perf.now_ns()
+    app.p.stats.peak_us=0
+    if !replace_delivery(mut app,.Economy,false) {return false}
+    while Win.wait(event,0)==258 {
+        if app.m.pending=="" || std.perf.now_ns()-began>10000000000 || !advance_test(mut app,0) {return false}
+    }
+    let first=std.perf.now_ns()
+    let frames=app.p.v.uploaded
+    let pts=app.p.v.pts
+    let played=app.p.a.played
+    let draws=app.p.stats.presents
+    if !advance_test(mut app,delay/2) || app.m.pending=="" || app.p.v.reader!=reader {return false}
+    let before=std.perf.now_ns()
+    let updates=app.p.v.uploaded-frames
+    let video=(app.p.v.pts-pts)/10000
+    let shown=app.p.stats.presents-draws
+    let sound=app.p.a.played-played
+    if Win.post(app.s.hwnd,0x100,27,1)==0 || Win.post(app.s.hwnd,0x101,27,0xc0000001)==0 ||
+        !advance_test(mut app,0) || app.m.pending!="" {return false}
+    let response=(std.perf.now_ns()-before)/1000
+    if !settled(mut app) || !advance_test(mut app,delay) || app.p.v.reader!=reader ||
+        app.p.a.voice!=voice || app.g.surface.texture!=texture || app.sources.live.thread!=relay ||
+        app.m.collection.prefs.quality!=.Auto || app.flow.revision!=revision ||
+        app.sources.stage.job.thread!=0 || !probe_pcm_progress(app.p) {return false}
+    let peak=app.p.stats.peak_us
+    log("cost=hls delay_ms=$delay first_us=${first/1000} cancel_us=${before/1000} input_us=$response gap_us=$peak frames=$updates video_ms=$video presents=$shown played=$sound underruns=${app.p.a.underruns}")
+    if updates==0 || shown==0 || video==0 || sound==0 || peak>=220000 || response>=220000 {return false}
+    log("journey=delayed-refresh-cancelled")
+    true
+}
+
 priv fn check_quality(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     if !test_click(mut app,PAUSE) || !test_click(mut app,MUTE) || !test_click(mut app,FORWARD) ||
         !set_rate(mut app,200) || !app.p.a.muted || app.p.t.state!=.Paused || app.p.t.media<50000000 {return false}
@@ -25,7 +67,7 @@ priv fn check_quality(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} 
     if i>=app.windows.len() || app.windows[i].reading.follow || app.windows[i].selected!=0 {return false}
     log("journey=quality-position-voice-comments")
     save_state(mut app)
-    let disk=app.sources.store.raw.clone()
+    let disk=app.source_store.raw.clone()
     if disk=="" || !disk.contains("Economy") {return false}
     let before=app.p.v.reader
     let voice=app.p.a.voice
@@ -33,7 +75,7 @@ priv fn check_quality(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} 
     if !child_click(mut app,SETTINGS,CHOOSE_QUALITY+2) || !settled(mut app) || !advance_test(mut app,150) {return false}
     save_state(mut app)
     if !app.m.problem || app.m.collection.prefs.quality!=.Economy || app.p.v.reader!=before || voice!=app.p.a.voice ||
-        app.sources.live.thread!=active || disk!=app.sources.store.raw || app.p.t.media!=media || !signed_in(app.account) ||
+        app.sources.live.thread!=active || disk!=app.source_store.raw || app.p.t.media!=media || !signed_in(app.account) ||
         app.p.t.speed!=200 || !app.p.a.muted || app.p.t.state!=.Paused || app.flow.revision!=comments {return false}
     if !check_delivery_refresh(mut app) {return false}
     if !close_child(mut app,SETTINGS) || !close_child(mut app,COMMENT_LIST) || !test_click(mut app,PAUSE) ||
@@ -67,6 +109,7 @@ priv fn probe_journey(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
         app.flow.source!=.Loaded(.Session) || app.flow.display_login!=issued_login(app.account) ||
         app.saves.last!=0 || app.flow.seed || app.flow.playback is .Some(_) {return 106u8}
     log("journey=double-click-native-stream-audio-comments")
+    if env("BLOODCUE_ENGINE")=="stall" && !cancel_slow_delivery(mut app) {return 125u8}
     if !check_quality(mut app) {return 107u8}
     app.request=.Account(.Logout)
     if !wait_session(mut app) || app.sources.live.thread!=0 || app.m.watch_id!="" ||

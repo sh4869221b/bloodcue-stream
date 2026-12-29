@@ -1,0 +1,18 @@
+namespace player
+
+priv fn trial_source(mut app:App,changed:bool) needs {Win} {
+    // A valid public watch target is required for the resume path. Keep
+    // the local synthetic readers and do not request an actual delivery.
+    app.m.config.offline=false
+    app.m.collection.demo=false
+    app.m.watch_id=if changed {"sm10"} else {"sm9"}
+    if changed {app.m.collection.prefs.quality=.Economy}
+    app.m.media_title="同期テスト"
+}
+priv fn trial_resume(app:App) -> u64 needs {Win} {
+    let doc=open_doc(app.source_store.path,app.source_store.limit)
+    let prefs=load_stream(mut doc)
+    if doc.writable && prefs.last_id==app.m.watch_id && prefs.quality==app.m.collection.prefs.quality {
+        prefs.last_time
+    } else {0u64}
+}

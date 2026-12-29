@@ -83,7 +83,7 @@ priv fn session_source_probe(mut app:App) -> bool needs {Win,Callbacks,Com,std.U
 }
 
 priv fn cleared_session(app:App) -> bool needs {Win} {
-    !signed_in(app.account) && app.account.current is .None && app.account.store.raw=="{}" &&
+    !signed_in(app.account) && app.account.current is .None &&
         !app.m.config.restore_login && app.m.login_status==WEB_EXPIRED &&
         !app.m.lib.loading && app.m.lib.visible.len()==0 && !modal(app.m) &&
         app.m.collection.page.items.len()==0 && app.m.collection.trail.entries.len()==0 &&
@@ -115,7 +115,8 @@ priv fn expiry_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     app.account.expires=wall_ms()/1000
     app.account.check_wall_at=0
     service_account(mut app)
-    if !cleared_session(app) || !advance_test(mut app,200) || !cleared_session(app) {return 119u8}
+    if !cleared_session(app) || !advance_test(mut app,200) || !wait_session(mut app) ||
+        !cleared_session(app) || app.account.store.raw!="{}" {return 119u8}
     log("probe=expiry-rejected-stale-list")
     let value=SessionValue {value:PROBE_LOGIN,expires:wall_ms()/1000+3600}
     let .Some(ticket)=protect_login(value,app.account.binding) else {return 120u8}
@@ -124,7 +125,8 @@ priv fn expiry_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     visit(mut app,mine)
     if !settled(mut app) || app.m.lib.visible.len()!=1 {return 122u8}
     visit(mut app,browse.Route {section:.Mine,key:"401"})
-    if !settled(mut app) || !advance_test(mut app,170) || !cleared_session(app) {return 123u8}
+    if !settled(mut app) || !advance_test(mut app,170) || !wait_session(mut app) ||
+        !cleared_session(app) || app.account.store.raw!="{}" {return 123u8}
     log("probe=explicit-login-required-no-browser")
     log("probe=profile-expiry-ok")
     0u8
