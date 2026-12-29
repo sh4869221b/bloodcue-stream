@@ -45,7 +45,7 @@ pub fn routes(root:Resource,port:u64,key:str) -> Option<Routes> {
     .Some(move t)
 }
 
-priv fn attribute(mut t:Routes,base:Resource,line:str) -> Option<str> {
+priv fn attribute(mut t:Routes,base:Resource,move line:str) -> Option<str> {
     let lower=std.text.ascii_lower_str(line)
     if lower.starts_with("#ext-x-define") || lower.starts_with("#ext-x-content-steering") ||
        lower.contains("{$") || lower.contains("\\") {return .None}
@@ -54,7 +54,7 @@ priv fn attribute(mut t:Routes,base:Resource,line:str) -> Option<str> {
     let pos=lower.find("uri") ?? lower.len()
     if pos==lower.len() {
         if lower.contains("://") {return .None}
-        return .Some(line.clone())
+        return .Some(move line)
     }
     if line.len()<pos+6 || line[pos..pos+5]!="URI=\"" || pos==0 ||
        (line.byte(pos-1)!=',' && line.byte(pos-1)!=':') {return .None}
@@ -76,16 +76,16 @@ pub fn rewrite(mut t:Routes,base:Resource,text:str) -> Option<str> {
     if text.len()>4194304 || !text.starts_with("#EXTM3U") {return .None}
     let out=std.text.Builder.new()
     let count=0u64
-    for raw in text.split("\n") {
-        let line=raw.trim()
+    for raw in std.text.split_views(text,"\n") {
+        let line=std.text.trim_view(raw)
         if count==0 && line!="#EXTM3U" {return .None}
         if line.len()>32768 || count>=196608 {return .None}
         for c in line.chars() {if c<32 || c==127 {return .None}}
-        let changed=if line.starts_with("#") {attribute(mut t,base,line)?}
-            else if line!="" {register(mut t,resolve(base,line)?)?} else {""}
+        let changed=if line.starts_with("#") {attribute(mut t,base,line.to_owned())?}
+            else if line!="" {register(mut t,resolve(base,line.to_owned())?)?} else {""}
         if count>0 {out.push_str("\n")}
         out.push_str(changed)
         count+=1
     }
-    .Some(out.to_str())
+    .Some(out.finish())
 }

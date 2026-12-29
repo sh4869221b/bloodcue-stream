@@ -5,15 +5,14 @@ namespace delivery
 priv fn rescale(mut b:Vec<u8>,p:u64,wide:bool,source:u64,target:u64) -> bool {
     if source==0 || source>1000000000 || target==0 || target>1000000000 {return false}
     let last=if wide {0xffffffffffffffffu64} else {0xffffffffu64}
-    let value=if wide {(be(b,p)<<32)|be(b,p+4)} else {be(b,p)}
+    let value=if wide {std.bytes.load_u64_be(b,p)} else {be(b,p)}
     if value==last || value==0 || source==target {return true}
     let whole=value/source
     let remainder=((value%source)*target+source/2)/source
     if whole>(last-1-remainder)/target {return false}
     let converted=whole*target+remainder
     if wide {
-        put(mut b,p,converted>>32)
-        put(mut b,p+4,converted)
+        b.put_u64_be(p,converted)
     } else {put(mut b,p,converted)}
     true
 }

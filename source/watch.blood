@@ -1,5 +1,8 @@
 namespace player
 
+@derive(Copy,Eq)
+priv enum WatchKind { Initial, Refresh, PublicRetry }
+
 priv struct PendingWatch {
     generation:u64
     id:str
@@ -7,8 +10,7 @@ priv struct PendingWatch {
     offset:u64
     quality:delivery.Quality
     renewed:bool=false
-    refresh:bool=false
-    public_retry:bool=false
+    kind:WatchKind=.Initial
 }
 priv struct Staging {
     generation:u64=0
@@ -54,6 +56,16 @@ priv fn watch_failed(mut app:App,reason:str) needs {Win,Com,std.Unsafe} {
     tell(mut app.m,reason,true)
     app.s.dirty=true
 }
+priv fn completed_watch(ticket:PendingWatch,m:Model,stage:Staging) -> bool {
+    m.generation==ticket.generation && m.pending=="" &&
+        m.watch_id==ticket.id && m.diagnostics.route==.Stream &&
+        m.diagnostics.stage is .Ready(_) && stage.generation==ticket.generation
+}
+
+priv fn public_watch_retry(ticket:PendingWatch,live_login:Option<u64>,m:Model) -> bool {
+    ticket.kind==.Initial && live_login is .None && !m.config.offline && !m.config.clear_login
+}
+
 priv fn service_watch(mut app:App,stop:bool) needs {Win,Callbacks,Com,std.Unsafe} {
     let changed=!holds_login(app.account,app.sources.live_login)
     if (stop || changed) && app.m.watch_id!="" {
@@ -79,22 +91,24 @@ priv fn service_watch(mut app:App,stop:bool) needs {Win,Callbacks,Com,std.Unsafe
         retry_relay(mut app,ticket)
         return
     }
-    if app.m.generation==ticket.generation && app.m.pending=="" &&
-       app.m.watch_id==ticket.id && app.m.diagnostics.route==.Stream &&
-       app.m.diagnostics.stage is .Ready(_) && app.sources.stage.generation==ticket.generation {
+    if completed_watch(ticket,app.m,app.sources.stage) {
         retire(mut app.sources.stale,mut app.sources.live)
         app.sources.live=std.mem.replace(mut app.sources.stage.job,Job {})
         app.sources.live_login=app.sources.stage.login
         app.sources.notified=false
         app.sources.renew_after=if ticket.renewed {Win.ticks()+30000} else {0u64}
-        if ticket.refresh && ticket.quality==app.m.collection.prefs.quality {
-            tell(mut app.m,"配信を再接続しました",false)
-        } else if ticket.refresh {
-            app.m.collection.prefs.quality=ticket.quality
-            tell(mut app.m,"配信画質を変更しました   ${delivery.name(ticket.quality)}",false)
-            mark_dirty(mut app)
-        } else if ticket.public_retry {
-            tell(mut app.m,"ログインの有効期限が切れたため、公開分で再生しています",false)
+        match ticket.kind {
+            .Refresh => {
+                if ticket.quality==app.m.collection.prefs.quality {
+                    tell(mut app.m,"配信を再接続しました",false)
+                } else {
+                    app.m.collection.prefs.quality=ticket.quality
+                    tell(mut app.m,"配信画質を変更しました   ${delivery.name(ticket.quality)}",false)
+                    mark_dirty(mut app)
+                }
+            }
+            .PublicRetry => tell(mut app.m,"ログインの有効期限が切れたため、公開分で再生しています",false)
+            .Initial => {}
         }
         app.sources.wanted=.None
         drop_stage(mut app)
@@ -109,7 +123,7 @@ priv fn service_watch(mut app:App,stop:bool) needs {Win,Callbacks,Com,std.Unsafe
         if app.sources.stale.len()>=3 {return}
         app.sources.stage.generation=ticket.generation
         if app.request is .Account(_) || loading_account(app.account) {return}
-        if ticket.public_retry && signed_in(app.account) {
+        if ticket.kind==.PublicRetry && signed_in(app.account) {
             cancel_open(mut app)
             return
         }
@@ -134,10 +148,9 @@ priv fn service_watch(mut app:App,stop:bool) needs {Win,Callbacks,Com,std.Unsafe
                 expired_login(mut app)
                 // Only an initial, user-requested open can fall back. An
                 // active private stream is stopped when its proof expires.
-                if !ticket.refresh && !ticket.public_retry && app.sources.live_login is .None &&
-                    !app.m.config.offline && !app.m.config.clear_login {
+                if public_watch_retry(ticket,app.sources.live_login,app.m) {
                     drop_stage(mut app)
-                    ticket.public_retry=true
+                    ticket.kind=.PublicRetry
                     app.sources.wanted=.Some(move ticket)
                     return
                 }
@@ -151,9 +164,36 @@ priv fn service_watch(mut app:App,stop:bool) needs {Win,Callbacks,Com,std.Unsafe
             app.m.diagnostics.phase=.Picture
             app.s.dirty=true
             app.connection=.Some(NetworkInput {generation:ticket.generation,url:move ready.url,id:ticket.id,
-                title:ticket.title,refresh:ticket.refresh,login:app.sources.stage.login,
+                title:ticket.title,refresh:ticket.kind==.Refresh,login:app.sources.stage.login,
                 comments:move ready.comments,notice:app.sources.stage.job.notice})
             app.restart_at=ticket.offset
         }
+    }
+}
+
+test "watch request kinds preserve replacement and retry rules across generations" {
+    let m=Model {generation:7,watch_id:"sm9",diagnostics:Diagnosis {route:.Stream,stage:.Ready(.Software)}}
+    let stage=Staging {generation:7}
+    for kind in [WatchKind.Initial,.Refresh,.PublicRetry] {
+        let ticket=PendingWatch {generation:7,id:"sm9",title:"sample",offset:0,quality:.Auto,kind}
+        assert completed_watch(ticket,m,stage)
+        assert public_watch_retry(ticket,.None,m)==(kind==.Initial)
+        assert !public_watch_retry(ticket,.Some(1),m)
+        assert relay_retry(ticket,m,true) && !relay_retry(ticket,m,false)
+        ticket.renewed=true
+        assert !relay_retry(ticket,m,true)
+        assert public_watch_retry(ticket,.None,m)==(kind==.Initial)
+        m.generation=8
+        assert !completed_watch(ticket,m,stage)
+        m.generation=7
+        stage.generation=8
+        assert !completed_watch(ticket,m,stage)
+        stage.generation=7
+        m.pending=watch_address("sm10")
+        assert !completed_watch(ticket,m,stage)
+        m.pending=""
+        m.config.offline=true
+        assert !public_watch_retry(ticket,.None,m) && !relay_retry(ticket,m,true)
+        m.config.offline=false
     }
 }

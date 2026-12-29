@@ -43,12 +43,12 @@ priv fn field_value(line:str,name:str) -> Option<str> {
 /// The permit already limits the variants for Economy and Highest. For
 /// Auto, follow the service's primary variant and its matching audio group.
 pub fn variant(t:Routes,text:str) -> Option<Variant> {
-    let info=""
-    let lines=text.split("\n")
+    let info: view str=""
+    let lines=std.text.split_views(text,"\n")
     let video=0u64
     for line in lines {
         if line.starts_with("#EXT-X-SESSION-KEY:") {return .None}
-        if line.starts_with("#EXT-X-STREAM-INF:") && info=="" {info=line.clone();continue}
+        if line.starts_with("#EXT-X-STREAM-INF:") && info=="" {info=line;continue}
         if info!="" && video==0 && line!="" && !line.starts_with("#") {
             video=route_index(t,line)?
             if !playlist(t.items[video]) {return .None}
@@ -77,13 +77,28 @@ pub fn variant(t:Routes,text:str) -> Option<Variant> {
 priv fn interval(line:str) -> Option<u64> {
     let end=line.find(",") ?? line.len()
     if end<=8 {return .None}
-    let parts=line[8..end].clone().split(".")
-    if parts.len()>2 || parts[0].len()>3 {return .None}
-    let us=decimal(parts[0])?*1000000
-    if parts.len()==2 {
-        if parts[1].len()>12 || parts[1]=="" || !bloodcue.digits(parts[1]) {return .None}
-        let frac="${parts[1]}000000"
-        us+=decimal(frac[0..6].clone())?
+    let bytes:[u8]=line
+    let i=8u64
+    let whole=0u64
+    while i<end && bytes[i]!='.' {
+        if i-8>=3 || bytes[i]<'0' || bytes[i]>'9' {return .None}
+        whole=whole*10+(bytes[i]-'0').to_u64()
+        i+=1
+    }
+    if i==8 {return .None}
+    let us=whole*1000000
+    if i<end {
+        i+=1
+        let n=end-i
+        if n==0 || n>12 {return .None}
+        let frac=0u64
+        for j in 0..n {
+            let digit=bytes[i+j]
+            if digit<'0' || digit>'9' {return .None}
+            if j<6 {frac=frac*10+(digit-'0').to_u64()}
+        }
+        for j in std.num.min(n,6)..6u64 {frac*=10}
+        us+=frac
     }
     if us==0 || us>120000000 {return .None}
     .Some(us)
@@ -151,4 +166,14 @@ pub fn rendition(t:Routes,text:str) -> Option<Rendition> {
     }
     if !ended || r.parts.len()==0 || duration!=0 {return .None}
     .Some(move r)
+}
+
+test "decimal segment durations retain microsecond truncation and limits" {
+    assert interval("#EXTINF:1.23456789,")==.Some(1234567)
+    assert interval("#EXTINF:0.000001,")==.Some(1)
+    assert interval("#EXTINF:120.000000999999,")==.Some(120000000)
+    assert interval("#EXTINF:001.1,")==.Some(1100000)
+    for bad in [".1","1.","1.2.3","0.0000009","120.000001","0001","1.1234567890123","1.123456x","+1"] {
+        assert interval("#EXTINF:$bad,") is .None
+    }
 }
