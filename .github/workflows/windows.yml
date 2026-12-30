@@ -55,6 +55,9 @@ jobs:
         run: |
           python3 bloodcue-core/tests/perf/motion.py dist/daily-motion.mp4
           echo "sha256=$(sha256sum dist/daily-motion.mp4 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Check AVC profiles, framing, reference pictures and B-frame order in Blood
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        run: python3 bloodcue-core/tests/perf/avc.py dist/daily-motion.mp4
       - name: Check out the matching v0.1.3 HLS probe and Core
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -201,6 +204,16 @@ jobs:
         run: >-
           python bloodcue-core/tests/renderer.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
           --software --motion dist/daily-motion.mp4 $env:MOTION
+
+      - name: Check native D3D12 Video selection or explicit unsupported-adapter recovery in the packaged player
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          SHA256: ${{ needs.build.outputs.archive }}
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: >-
+          python bloodcue-core/tests/renderer.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
+          --check-native --motion dist/daily-motion.mp4 $env:MOTION
       - name: Verify the Windows-tested distribution and write its checksum
         if: >-
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||

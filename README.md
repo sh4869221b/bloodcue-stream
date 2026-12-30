@@ -4,7 +4,7 @@
 
 ニコニコ動画を検索して視聴する Windows x64 プレイヤーです。検索、一覧、サムネイル、映像、音声、コメント、設定は Blood のネイティブ実装です。
 
-![Stream の合成検索と再生画面](https://raw.githubusercontent.com/sh4869221b/bloodcue-core/d98d6a3204bf19d6b3ff93c3643c828e0a049955/docs/screenshots/catalog-search-tags-sort.png)
+![Stream の合成検索と再生画面](https://raw.githubusercontent.com/sh4869221b/bloodcue-core/002f8d8749f1a0bf159618d1ec7f66b13a78295e/docs/screenshots/catalog-search-tags-sort.png)
 
 `Ctrl+O` で語句・タグ・動画 ID・公式 URL を入力します。行をダブルクリックするか Enter で視聴します。投稿者、シリーズ、マイリスト、視聴履歴、画質選択と再接続にも対応します。`Ctrl+L` で一覧、`C` で弾幕表示を切り替えます。
 
@@ -26,7 +26,7 @@ DRM のライセンス処理、SAMPLE-AES、他の鍵形式、セッション鍵
 
 この PR の Windows x64 成果物で試せます。既定は **D3D11** です。**Ctrl+, → 一般 → 描画方式** で **D3D11（既定）**、**D3D12 混合**、**D3D12 ネイティブ** のいずれかを選び、同じ保存先で再起動します。下端の「使用中」が実際の方式です。初期化や描画に失敗した場合は D3D11 に自動で戻ります。
 
-混合は従来の Media Foundation / D3D11 または CPU と Direct2D を使い、最終描画と提示を D3D12 にします。ネイティブは対応 GPU でプログレッシブ H.264（8 ビット 4:2:0 SDR）のデコード、色変換、拡大縮小、コメントと UI の合成、提示を D3D12 にします。非対応の動画や環境では D3D11 に自動で戻ります。[実機での比較とログ採取](https://github.com/sh4869221b/bloodcue-core/blob/d98d6a3204bf19d6b3ff93c3643c828e0a049955/docs/NUCBOX.md) では、普段の設定と分けて同じ動画を 3 方式で確認できます。
+混合は従来の Media Foundation / D3D11 または CPU と Direct2D を使い、最終描画と提示を D3D12 にします。ネイティブは対応 GPU でプログレッシブ H.264（8 ビット 4:2:0 SDR）のデコード、色変換、拡大縮小、コメントと UI の合成、提示を D3D12 にします。非対応の動画や環境では D3D11 に自動で戻ります。[実機での比較とログ採取](https://github.com/sh4869221b/bloodcue-core/blob/002f8d8749f1a0bf159618d1ec7f66b13a78295e/docs/NUCBOX.md) では、普段の設定と分けて同じ動画を 3 方式で確認できます。
 
 ## 再生とコメントの設定
 
@@ -40,7 +40,7 @@ DRM のライセンス処理、SAMPLE-AES、他の鍵形式、セッション鍵
 
 実行ファイルは未署名です。Windows 10 / 11 x64、AVX2、Media Foundation、Direct3D 11 と音声出力を使います。WebView2 は利用者が明示的に公式ログインを開いたときだけ必要です。認証済みセッションの再利用には Windows のユーザー保護を使用します。
 
-[検証範囲](https://github.com/sh4869221b/bloodcue-core/blob/d98d6a3204bf19d6b3ff93c3643c828e0a049955/docs/VERIFICATION.md) を確認し、別の検証用フォルダーへ展開します。PowerShell で次を実行すると、既存の保存先を使わずに 16 秒の合成デモを試せます。あらかじめ音量を下げてください。
+[検証範囲](https://github.com/sh4869221b/bloodcue-core/blob/002f8d8749f1a0bf159618d1ec7f66b13a78295e/docs/VERIFICATION.md) を確認し、別の検証用フォルダーへ展開します。PowerShell で次を実行すると、既存の保存先を使わずに 16 秒の合成デモを試せます。あらかじめ音量を下げてください。
 
 ~~~powershell
 $trial = Join-Path $env:LOCALAPPDATA ('BloodCue-Trial-Stream-' + [guid]::NewGuid().ToString('N'))
@@ -49,6 +49,6 @@ $trial = Join-Path $env:LOCALAPPDATA ('BloodCue-Trial-Stream-' + [guid]::NewGuid
 
 ## 開発
 
-[BloodCue Core](https://github.com/sh4869221b/bloodcue-core/blob/d98d6a3204bf19d6b3ff93c3643c828e0a049955/README.md) のコミット `d98d6a3204bf19d6b3ff93c3643c828e0a049955` をサブモジュールとして固定しています。両製品が共通の再生経路、音程保持、UI、テーマ、コメント管理と認証処理を使います。Blood 0.0.26 と Zig 0.14.1 でビルドします。実環境でのログイン、実配信・過去コメント、聴感、IME、実際のごみ箱の動作は自動検査の保証外です。
+[BloodCue Core](https://github.com/sh4869221b/bloodcue-core/blob/002f8d8749f1a0bf159618d1ec7f66b13a78295e/README.md) のコミット `002f8d8749f1a0bf159618d1ec7f66b13a78295e` をサブモジュールとして固定しています。両製品が共通の再生経路、音程保持、UI、テーマ、コメント管理と認証処理を使います。Blood 0.0.26 と Zig 0.14.1 でビルドします。実環境でのログイン、実配信・過去コメント、聴感、IME、実際のごみ箱の動作は自動検査の保証外です。
 
-[操作ガイド](https://github.com/sh4869221b/bloodcue-core/blob/d98d6a3204bf19d6b3ff93c3643c828e0a049955/GUIDE.md) · [設計](https://github.com/sh4869221b/bloodcue-core/blob/d98d6a3204bf19d6b3ff93c3643c828e0a049955/docs/BLOOD.md) · [性能測定・比較手順](https://github.com/sh4869221b/bloodcue-core/blob/d98d6a3204bf19d6b3ff93c3643c828e0a049955/docs/PERFORMANCE.md) · [実機確認票](https://github.com/sh4869221b/bloodcue-core/blob/d98d6a3204bf19d6b3ff93c3643c828e0a049955/docs/NUCBOX.md) · [利用条件](LICENSE.md) · [第三者表記](NOTICES.md) · [BloodCue Local](https://github.com/sh4869221b/bloodcue-local)
+[操作ガイド](https://github.com/sh4869221b/bloodcue-core/blob/002f8d8749f1a0bf159618d1ec7f66b13a78295e/GUIDE.md) · [設計](https://github.com/sh4869221b/bloodcue-core/blob/002f8d8749f1a0bf159618d1ec7f66b13a78295e/docs/BLOOD.md) · [性能測定・比較手順](https://github.com/sh4869221b/bloodcue-core/blob/002f8d8749f1a0bf159618d1ec7f66b13a78295e/docs/PERFORMANCE.md) · [実機確認票](https://github.com/sh4869221b/bloodcue-core/blob/002f8d8749f1a0bf159618d1ec7f66b13a78295e/docs/NUCBOX.md) · [利用条件](LICENSE.md) · [第三者表記](NOTICES.md) · [BloodCue Local](https://github.com/sh4869221b/bloodcue-local)
