@@ -56,35 +56,21 @@ jobs:
         run: |
           python3 bloodcue-core/tests/perf/motion.py dist/daily-motion.mp4
           echo "sha256=$(sha256sum dist/daily-motion.mp4 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-      - name: Check out the matching v0.1.3 HLS probe and Core
+      - name: Check out the matching v0.1.10 HLS and rendering probe with its Core
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: e45d9f4611a96b216564ddee59a8559622b75ac7
+          ref: 174d72b106953457cedf0ac5726c4de67ec47429
           path: before
           persist-credentials: false
           submodules: true
-      # The v0.1.3 probe does not admit the newer window-motion FFI.
-      # Use the same read_frame implementation, before the additional
-      # locate / present_count declarations. Keep its allowlist intact.
-      - name: Check out the matching frame reader for the historical probe
-        if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: sh4869221b/bloodcue-core
-          ref: 2d5f7ef5825f44ed78534c05df569dc950244a2d
-          path: reader
-          sparse-checkout: tests/shared/frame_read.blood
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
       - name: Build the pinned decoder reference and moving HD fixture
         id: baseline
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
         run: |
-          # Use the same opt-in diagnostic entry in the two probes. The
-          # reference application's sources and its Core pin stay pristine.
-          cp bloodcue-core/tests/shared/daily_probe.blood reader/tests/shared/frame_read.blood before/tests/stream/
-          cp tests/stream/entry.blood before/tests/stream/
+          # v0.1.10 includes the matching UI, daily probe and frame reader.
+          # Keep the separate stock ZIP playback baseline in daily.py.
+          test "$(git -C before rev-parse HEAD:bloodcue-core)" = befef994bc160a3e8c0f43e5fb63c2d083abc12d
           # Load the historical checkout's verified toolchain for this probe only.
           reference_env="$(mktemp)"
           GITHUB_ENV="$reference_env" before/bloodcue-core/tools/ci-toolchain.sh
@@ -106,7 +92,11 @@ jobs:
         id: relay
         run: |
           test "$(git -C stable-relay rev-parse HEAD:bloodcue-core)" = befef994bc160a3e8c0f43e5fb63c2d083abc12d
-          (cd stable-relay && ./build.sh --probe)
+          # The v0.1.9 reference and its regex lock require Blood 0.0.26.
+          reference_env="$(mktemp)"
+          GITHUB_ENV="$reference_env" stable-relay/bloodcue-core/tools/ci-toolchain.sh
+          mapfile -t reference_tools < "$reference_env"
+          (cd stable-relay && env "${reference_tools[@]}" ./build.sh --probe)
           cp stable-relay/rebuild-*/BloodCueStreamProbe.exe dist/StableRelayProbe.exe
           echo "sha256=$(sha256sum dist/StableRelayProbe.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           python3 tests/relay_diagnostics.py dist/relay-fixtures
