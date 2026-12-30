@@ -1,0 +1,134 @@
+namespace player
+
+// Probe only. A second, fixed loopback origin replaces the file fixture.
+// No redirects, cookies, account, arbitrary URL or production media path.
+priv fn seek_body(session:HttpSession,port:u16,name:str) -> Vec<u8> needs {Win} fails {HttpFailure} {
+    let started=Win.ticks()
+    let stamp=std.perf.now_ns()/1000
+    let used=0u64
+    let complete=false
+    log("seekdiag=fetch us=$stamp part=$name")
+    defer {log("seekdiag=body us=${std.perf.now_ns()/1000} start=$stamp part=$name bytes=$used complete=$complete")}
+    check_request_since(session,started)?
+    let conn=Win.connect(session.handle,wide("127.0.0.1"),port,0)
+    if conn==0 {fail .Partial}
+    defer {let _=Win.close(conn)}
+    let req=Win.request(conn,wide("GET"),wide("/$name"),0,0,0,0)
+    if req==0 {fail .Partial}
+    defer {let _=Win.close(req)}
+    if Win.option(req,63,[7],4)==0 || Win.send(req,wide(""),0,[0],0,0,0)==0 ||
+        Win.receive(req,0)==0 {fail .Partial}
+    let .Some(length)=response_length(req,4194304)? else {fail .Truncated}
+    let data=Vec.filled<u8>(length+1,0)
+    loop {
+        check_request_since(session,started)?
+        let size=std.num.min(length+1-used,65536u64)
+        let n:[u32;1]=[0]
+        if Win.read(req,mut data[used..used+size],size.to_u32(),mut n)==0 {fail native_http_failure(.Read)}
+        if n[0]==0 {break}
+        used+=n[0].to_u64()
+        log("seekdiag=read us=${std.perf.now_ns()/1000} start=$stamp bytes=${n[0]}")
+        if used>length {fail .Truncated}
+        if name=="v17.cmfv" && used==65536 {
+            let event=fragment_started()
+            if event!=0 {let _=Win.signal(event);let _=Win.shut(event)}
+        }
+    }
+    if used!=length || used==0 {fail .Truncated}
+    data.truncate(used)
+    complete=true
+    move data
+}
+
+priv layer Fragments.SeekOrigin(session:HttpSession,port:u16): Fragments needs {Win} {
+    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
+        let .Some(name)=fixture_name(resource.path) else {fail .Invalid}
+        if range!="" || resource.key_only || name.ends_with(".key") {fail .Invalid}
+        let bytes=try {seek_body(session,port,name)?} catch {e=>fail failed_fragment(resource,e)}
+        MediaChunk {data:move bytes}
+    }
+}
+
+priv fn seek_relay(block:u64,root:delivery.Resource,value:str) -> u32 needs {Win,StreamNet,Cng,std.Unsafe} {
+    let port=std.text.parse_u64(value) ?? return 1u32
+    if port<1024 || port>65535 {return 2u32}
+    let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
+    let handle=Win.open(wide("BloodCue synthetic seek"),1,0,0,0)
+    if handle==0 {return 3u32}
+    let session=HttpSession {handle,cancel,start:Win.ticks()}
+    defer {close_http(move session)}
+    if Win.timeouts(handle,3000,4000,5000,6000)==0 {return 4u32}
+    provide {Fragments.SeekOrigin(session,port.to_u16())} {
+        if (try serve_stream(block,root,0,.None)) is .Err(e) {
+            publish_relay(block,.Failed(e))
+            return 5u32
+        }
+    }
+    0u32
+}
+
+priv fn picture_marker(v:Video) -> u64 {
+    if !(v.path is .Software) || v.cpu.source.len()<v.cpu.stride*64 || v.cpu.stride<384 {return 99}
+    let result=0u64
+    for bit in 0..6u64 {
+        let sample=v.cpu.source[32*v.cpu.stride+bit*64+32]
+        if sample>128 {result|=1u64<<bit}
+    }
+    result
+}
+
+// Exercise the same seek bar, capture, release and player step as the
+// application. Compare against the actual slider time after pixel rounding.
+priv fn seek_point(mut app:App,gen:u64,second:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !in_window(app.s,SEEK) {return false}
+    let bar=area_for(app.s,SEEK)
+    let x=bar.x+bar.w*(second.to_f32()+0.35)/216.0
+    let lp=local_point(app.s,x,cy(bar))
+    pointer_position(mut app.s,lp,false)
+    if app.s.hot!=SEEK {return false}
+    pointer_down(mut app,false,1)
+    let .Seek {target,..}=app.m.drag else {return false}
+    let from=app.p.t.media
+    let epoch=app.p.a.epochs
+    let before=app.p.stats.presents
+    let decoded=app.p.v.decoded
+    let rate:u64=app.p.t.speed
+    let start=std.perf.now_ns()
+    log("seekdiag=begin us=${start/1000} gen=$gen second=$second target=$target from=$from rate=$rate")
+    pointer_up(mut app)
+    let ready=std.perf.now_ns()
+    let video=app.p.v.pts
+    let marker=picture_marker(app.p.v)
+    log("seekdiag=primed us=${ready/1000} gen=$gen video=$video marker=$marker media=${app.p.t.media} base=${app.p.a.base} queued=${app.p.a.count} decoded=${app.p.v.decoded-decoded} epoch=${app.p.a.epochs}")
+    if !app.p.audio_ok || app.p.a.master!=0 || app.p.a.voice==0 || app.p.a.epochs!=epoch+1 ||
+       app.p.t.source!=.Voice || app.p.t.state!=.Playing || app.p.t.media!=target || !app.p.v.ready {return false}
+    while app.p.stats.presents==before {
+        if !advance_test(mut app,0) || std.perf.now_ns()-ready>3000000000 {return false}
+    }
+    if app.p.a.voice==0 || app.p.a.master!=0 || !app.p.a.running {return false}
+    let sink=std.ffi.Ptr.from_raw<u64>(app.p.a.voice)
+    log("seekdiag=present us=${app.p.stats.last/1000} gen=$gen audio_us=${sink.read_at(1)/1000} hz=${sink.read_at(7)} video=${app.p.v.pts} marker=${picture_marker(app.p.v)}")
+    if !advance_test(mut app,250) || !hls_source_test(app) || !app.p.audio_ok || app.p.a.voice==0 {return false}
+    let audio=audio_time(app.p.a)
+    log("seekdiag=progress us=${std.perf.now_ns()/1000} gen=$gen audio=$audio video=${app.p.v.pts} media=${app.p.t.media} queued=${app.p.a.count} underruns=${app.p.a.underruns} played=${app.p.a.played}")
+    app.p.t.source==.Voice && app.p.t.state==.Playing && app.p.t.media>target && app.p.v.pts>video
+}
+
+priv fn seek_trial(mut app:App) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+    let arrival=fragment_started()
+    if arrival==0 {return 115u8}
+    defer {let _=Win.shut(arrival)}
+    if !wait_playing(mut app) || !advance_test(mut app,500) || !hls_source_test(app) ||
+        app.p.t.length!=216*bloodcue.SECOND || app.p.a.master!=0 {return 116u8}
+    let gen=0u64
+    for second in [10u64,22,10,180,10,180,180,96,168] {
+        gen+=1
+        if second==168 {
+            let arrived=Win.wait(arrival,600)==0
+            log("seekdiag=stall us=${std.perf.now_ns()/1000} arrived=$arrived")
+        }
+        if !seek_point(mut app,gen,second) {return 117u8}
+    }
+    log("contract=hls-seek")
+    0u8
+}

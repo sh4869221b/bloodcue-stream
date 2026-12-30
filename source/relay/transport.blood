@@ -109,6 +109,10 @@ priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay)
     let size:[i32;1]=[16]
     let conn=StreamNet.accept(fd,mut peer,mut size)
     if conn==BAD_HANDLE {return}
+    if relay.observe {
+        relay.serial+=1
+        log("seekdiag=accept us=${std.perf.now_ns()/1000} id=${relay.serial}")
+    }
     let transferred=false
     defer {if !transferred {let _=StreamNet.close(conn)}}
     if peer[1]!=LOCALHOST || size[0]!=16 || cancelled(cancel) {return}

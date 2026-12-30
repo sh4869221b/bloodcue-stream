@@ -5,8 +5,10 @@ namespace player
 /// on the same private endpoint. No path, cache entry or disk file is made.
 priv struct Window { index:u64,data:Vec<u8> }
 @derive(Copy)
-priv struct Transfer { peer:u64,position:u64,end:u64,start:u64=0,status:u32=200 }
+priv struct Transfer { peer:u64,position:u64,end:u64,start:u64=0,status:u32=200,serial:u64=0 }
 priv struct MovieRelay {
+    observe:bool=false
+    serial:u64=0
     trace:RelayTrace=RelayTrace {}
     blocked:Option<browse.Failure>=.None
     keys:IdentityKeys=IdentityKeys {}
@@ -186,7 +188,10 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
         log("relaydiag=response local=$code head=${q.head} headers=$sent size=$size expected=$expected")
     }
     if !sent || q.head {return false}
-    let client=Transfer {peer:conn,position:span.start,end:span.end,start:span.start,status:code}
+    if relay.observe {
+        log("seekdiag=range us=${std.perf.now_ns()/1000} id=${relay.serial} start=${span.start} end=${span.end} size=$size")
+    }
+    let client=Transfer {peer:conn,position:span.start,end:span.end,start:span.start,status:code,serial:relay.serial}
     if pos==relay.clients.len() {relay.clients.push(client)} else {relay.clients[pos]=client}
     true
 }
@@ -219,6 +224,13 @@ priv fn pump_movie(t:delivery.Routes,mut relay:MovieRelay,client:Transfer,cancel
         let index=delivery.group_index(relay.layout.groups,pos-head) ?? fail .Invalid
         let group=relay.layout.groups[index]
         let offset=pos-head-group.offset
+        if relay.observe {
+            let hit=false
+            for w in relay.cache {if w.index==index {hit=true}}
+            if !hit || offset==0 || pos==client.start {
+                log("seekdiag=window us=${std.perf.now_ns()/1000} id=${client.serial} group=$index offset=$offset hit=$hit first=${group.first} end=${group.end}")
+            }
+        }
         let at=window_index(t,mut relay,index)?
         if offset<relay.cache[at].data.len() {return piece(peer,relay.cache[at].data,offset,n,cancel)}
         count=std.num.min(n,group.size-offset)
@@ -270,6 +282,9 @@ priv fn pump_clients(fd:u64,t:delivery.Routes,mut relay:MovieRelay,cancel:u64,no
     let ready=StreamNet.poll(mut watch.fields,watch.count.to_u32(),20)
     if ready<0 {return .Closed}
     if ready==0 || cancelled(cancel) {return .Continue}
+    if relay.observe && ((watch.fields[1]>>16)&256)!=0 {
+        log("seekdiag=listen us=${std.perf.now_ns()/1000} id=${relay.serial+1}")
+    }
     for k in 1..watch.count {
         let events=(watch.fields[2*k+1]>>16)&0xffff
         if events==0 {continue}
