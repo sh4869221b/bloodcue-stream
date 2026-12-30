@@ -244,6 +244,8 @@ jobs:
             dist/daily-motion.mp4
             dist/frames/renderer-100.png
             dist/frames/renderer-150.png
+            dist/frames/native-100.png
+            dist/frames/native-150.png
             bloodcue-core/tests/renderer.py
             bloodcue-core/tests/daily.py
             bloodcue-core/testdata/hd60.mp4
