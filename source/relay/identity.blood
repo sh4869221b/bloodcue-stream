@@ -43,7 +43,7 @@ priv fn session_key(t:delivery.Routes,slot:u64,mut keys:IdentityKeys) -> u64
     if slot==0 || slot>=t.items.len() || !t.items[slot].key_only || t.items[slot].origin!=.Delivery {fail .Invalid}
     for item in keys.active {if item.slot==slot {return item.handle}}
     if keys.algorithm==0 {keys.algorithm=open_cbc()?}
-    let secret=Fragments.fetch(t.items[slot],"")?
+    let secret=Fragments.fetch(t.items[slot],"",0)?
     defer {secret.data.zeroize()}
     if secret.manifest || secret.range!="" || secret.data.len()!=16 {fail .Invalid}
     let handle:[u64;1]=[0]

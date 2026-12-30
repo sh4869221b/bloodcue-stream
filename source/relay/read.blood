@@ -1,0 +1,166 @@
+namespace player
+
+// At most one synchronous WinHTTP read can outlive a seek. Do not close
+// a request from another thread while WinHttpReadData is using it.
+// No worker ever creates a connection or issues another upstream GET.
+@derive(Copy)
+priv struct ReadLane {block:u64=0,gate:u64=0,wake:u64=0,done:u64=0,view:u64=0}
+priv struct MediaReader {job:Job=Job {},lane:ReadLane=ReadLane {}}
+@derive(Copy)
+priv struct ReadSlot {
+    wake:u64,done:u64,cancel:u64
+    conn:u64=0,req:u64=0,stamp:u64=0
+    used:u32=0,count:u32=0,code:u32=0,ok:bool=false,detached:bool=false
+}
+@derive(Copy)
+priv struct ReadTrace {stamp:u64=0,signal:u64=0,used:u64=0}
+
+priv fn media_reader(gate:u64) -> MediaReader needs {Win,Callbacks,std.Unsafe} fails {WorkerFailure} {
+    let wake=Win.create_event(0,0,0,0)
+    if wake==0 {fail .Event}
+    errdefer {let _=Win.shut(wake)}
+    let done=Win.create_event(0,0,0,0)
+    if done==0 {fail .Event}
+    errdefer {let _=Win.shut(done)}
+    let work=work_block(8+std.mem.size_of<ReadSlot>()+65536)?
+    let lane=ReadLane {block:work.block,gate,wake,done}
+    std.ffi.MutPtr.from_raw<ReadSlot>(work.block+8).write(ReadSlot {wake,done,cancel:work.cancel})
+    let job=start_worker(move work,Callbacks.relay_read_fn().raw(),0)?
+    MediaReader {job:move job,lane}
+}
+
+priv fn close_reader_lane(mut reader:MediaReader) needs {Win} {
+    if reader.job.thread==0 {return}
+    cancel_worker(reader.job)
+    let _=Win.signal(reader.lane.wake)
+    let block=join_worker(mut reader.job,.Receive) ?? return
+    let _=Win.shut(reader.lane.wake)
+    let _=Win.shut(reader.lane.done)
+    let _=Win.free(block)
+}
+
+priv fn read_loop(block:u64) -> u32 needs {Win,std.Unsafe} {
+    let ptr=std.ffi.MutPtr.from_raw<ReadSlot>(block+8)
+    let data=Vec.filled<u8>(65536,0)
+    Win.srw_lock(block)
+    let wake=ptr.read().wake
+    Win.srw_unlock(block)
+    loop {
+        if Win.wait(wake,0xffffffff)!=0 {return 1u32}
+        Win.srw_lock(block)
+        let op=ptr.read()
+        Win.srw_unlock(block)
+        if op.req==0 {return 0u32}
+        let n:[u32;1]=[0]
+        let ok=Win.read(op.req,mut data,op.count,mut n)!=0
+        let code=if ok {0u32} else {Win.last_error()}
+        let count=if ok {n[0]} else {0u32}
+        if PROBE_ROUTES && op.stamp!=0 && count!=0 {
+            log("seekdiag=read us=${std.perf.now_ns()/1000} start=${op.stamp} bytes=$count")
+        }
+        Win.srw_lock(block)
+        if ptr.read().detached {
+            Win.srw_unlock(block)
+            let _=Win.close(op.req)
+            let _=Win.close(op.conn)
+            if PROBE_ROUTES && op.stamp!=0 {
+                log("seekdiag=body us=${std.perf.now_ns()/1000} start=${op.stamp} bytes=${op.used+count} complete=false detached=true")
+            }
+            Win.srw_lock(block)
+            op.req=0
+            ptr.write(op)
+        } else {
+            if count!=0 {Win.copy_in(block+8+std.mem.size_of<ReadSlot>(),data,count.to_u64())}
+            op.req=0
+            op.ok=ok
+            op.code=code
+            op.count=count
+            ptr.write(op)
+            let _=Win.signal(op.done)
+        }
+        Win.srw_unlock(block)
+        if cancelled(op.cancel) {return 0u32}
+    }
+}
+
+@c_fn("bc_relay_read")
+pub fn relay_read(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win} {read_loop(block)}}
+}
+
+priv fn queue_read(lane:ReadLane,conn:u64,req:u64,size:u32,trace:ReadTrace) -> bool needs {Win,std.Unsafe} {
+    let ptr=std.ffi.MutPtr.from_raw<ReadSlot>(lane.block+8)
+    Win.srw_lock(lane.block)
+    defer {Win.srw_unlock(lane.block)}
+    let previous=ptr.read()
+    if previous.req!=0 {return false}
+    ptr.write(ReadSlot {wake:lane.wake,done:lane.done,cancel:previous.cancel,conn,req,count:size,
+                        stamp:trace.stamp,used:trace.used.to_u32()})
+    if Win.signal(lane.wake)!=0 {return true}
+    ptr.write(previous)
+    false
+}
+
+priv fn media_read(lane:ReadLane,mut conn:u64,mut req:u64,mut data:Vec<u8>,size:u64,trace:ReadTrace)
+    -> u64 needs {Win,std.Unsafe} fails {HttpFailure}
+{
+    let state=if lane.gate!=0 {relay_view(lane.gate)} else {ViewState {}}
+    if lane.gate!=0 && foreground(state)!=lane.view {fail .Cancelled}
+    let used=trace.used
+    // The UI serializes landing attempts. A new reader can proceed
+    // directly while the single old, detached read returns or times out.
+    if !state.supported || state.pending!=0 || lane.block==0 || !queue_read(lane,conn,req,size.to_u32(),trace) {
+        let n:[u32;1]=[0]
+        if Win.read(req,mut data[used..used+size],size.to_u32(),mut n)==0 {fail native_http_failure(.Read)}
+        if PROBE_ROUTES && trace.stamp!=0 && n[0]!=0 {
+            log("seekdiag=read us=${std.perf.now_ns()/1000} start=${trace.stamp} bytes=${n[0]}")
+        }
+        return n[0].to_u64()
+    }
+    let ptr=std.ffi.MutPtr.from_raw<ReadSlot>(lane.block+8)
+    loop {
+        let ready=Win.wait(lane.done,10)
+        if ready==0 {
+            let op=ptr.read()
+            if !op.ok {fail http_error(.Read,op.code)}
+            if op.count!=0 {Win.copy_out(mut data[used..used+size],lane.block+8+std.mem.size_of<ReadSlot>(),op.count.to_u64())}
+            return op.count.to_u64()
+        }
+        if ready==258 && foreground(relay_view(lane.gate))==lane.view {continue}
+        let code=if ready==258 {0u32} else {Win.last_error()}
+        Win.srw_lock(lane.block)
+        let op=ptr.read()
+        if op.req!=0 {
+            op.detached=true
+            ptr.write(op)
+            req=0
+            conn=0
+        }
+        Win.srw_unlock(lane.block)
+        if ready!=258 {fail http_error(.Wait,code)}
+        if req==0 {fail .Cancelled}
+        // Completed between timeout and lock acquisition. Consume done
+        // and account for these bytes before checking the next read.
+    }
+}
+
+priv fn read_fragment(session:HttpSession,lane:ReadLane,mut conn:u64,mut req:u64,request:HttpsRequest,
+                     length:Option<u64>,started:u64,mut trace:ReadTrace) -> Vec<u8> needs {Win,std.Unsafe} fails {HttpFailure}
+{
+    let result=Vec.filled<u8>(response_capacity(length,request.limit),0)
+    loop {
+        check_request_since(session,started)?
+        let used=trace.used
+        if used==result.len() {result.resize_u8(used+std.num.min(request.limit-used,65535u64)+1,0)}
+        let size=std.num.min(result.len()-used,65536u64)
+        let n=media_read(lane,mut conn,mut req,mut result,size,trace)?
+        if n==0 {break}
+        trace.used+=n
+        check_length(trace.used,request.limit)?
+        if length is .Some(expected) && trace.used>expected {fail .Truncated}
+        if PROBE_ROUTES && trace.signal!=0 && used<65536 && trace.used>=65536 {let _=Win.signal(trace.signal)}
+    }
+    result.truncate(trace.used)
+    check_payload(request,length,result)?
+    move result
+}

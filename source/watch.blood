@@ -163,7 +163,7 @@ priv fn service_watch(mut app:App,stop:bool) needs {Win,Callbacks,Com,std.Unsafe
             if !own_source(ready.url) {watch_failed(mut app,browse.problem(.Invalid));return}
             app.m.diagnostics.phase=.Picture
             app.s.dirty=true
-            app.connection=.Some(NetworkInput {generation:ticket.generation,url:move ready.url,id:ticket.id,
+            app.connection=.Some(NetworkInput {seek_gate:app.sources.stage.job.gate,generation:ticket.generation,url:move ready.url,id:ticket.id,
                 title:ticket.title,refresh:ticket.kind==.Refresh,login:app.sources.stage.login,
                 comments:move ready.comments,notice:app.sources.stage.job.notice})
             app.restart_at=ticket.offset

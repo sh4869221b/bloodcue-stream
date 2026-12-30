@@ -5,7 +5,7 @@ priv enum FragmentAnswer { Playlist, Media, BadUtf8, Partial, Unavailable }
 priv const TEST_PLAYLIST:str="#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:2.5,\npart.m4s\n#EXT-X-ENDLIST"
 
 priv layer Fragments.Scripted(answer:FragmentAnswer): Fragments {
-    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
+    fn fetch(resource:delivery.Resource,range:str,view:u64) -> MediaChunk fails {browse.Failure} {
         match answer {
             .Playlist => MediaChunk {data:std.bytes.of_str(TEST_PLAYLIST)}
             .Media => MediaChunk {data:[0u8,2,128,255]}

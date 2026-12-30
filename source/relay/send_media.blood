@@ -4,16 +4,17 @@ priv const PROBE_ROUTES:bool=false
 
 /// The only outbound media transport. The separate diagnostic binary
 /// supplies a deterministic signed fixture in place of this function.
-priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,operation:MediaOperation,started:u64)
-    -> MediaReply needs {Win,StreamNet} fails {HttpFailure}
+priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,operation:MediaOperation,started:u64,lane:ReadLane)
+    -> MediaReply needs {Win,StreamNet,std.Unsafe} fails {HttpFailure}
 {
     let post=operation==.Grant
+    if operation==.Media && lane.gate!=0 && foreground(relay_view(lane.gate))!=lane.view {fail .Cancelled}
     let conn=Win.connect(session.handle,wide(request.host),443,0)
     if conn==0 {fail native_http_failure(.Connect)}
-    defer {let _=Win.close(conn)}
+    defer {if conn!=0 {let _=Win.close(conn)}}
     let req=Win.request(conn,wide(if post {"POST"} else {"GET"}),wide(request.path),0,0,0,0x00800000)
     if req==0 {fail native_http_failure(.Request)}
-    defer {let _=Win.close(req)}
+    defer {if req!=0 {let _=Win.close(req)}}
     if Win.option(req,63,[7],4)==0 {fail native_http_failure(.Option)}
     let payload=if request.post is .Some(data) {std.bytes.of_str(data)} else {Vec.new<u8>()}
     let size=payload.len().to_u32()
@@ -36,7 +37,7 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
         log("relaydiag=upstream stage=playlist status=$status")
     }
     errdefer {
-        if operation!=.Manifest && env("BLOOD_TRACE")=="1" {
+        if req!=0 && operation!=.Manifest && env("BLOOD_TRACE")=="1" {
             let stage=if post {"grant"} else {"media"}
             log("relaydiag=upstream stage=$stage status=$status")
         }
@@ -48,7 +49,10 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
         check_length(value[0].to_u64(),request.limit)?
         Option.Some(value[0].to_u64())
     } else {absent_header(.Length,Win.last_error())?;.None}
-    let body=read_content_since(session,req,request,length,started)?
+    let trace=ReadTrace {}
+    let body=if operation==.Media {
+        read_fragment(session,lane,mut conn,mut req,request,length,started,mut trace)?
+    } else {read_content_since(session,req,request,length,started)?}
     if post {
         let .Some(grant)=read_permit(req,body) else {
             if env("BLOOD_TRACE")=="1" {log("relaydiag=permit status=$status error=invalid-grant")}

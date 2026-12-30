@@ -132,11 +132,13 @@ def verify(url, media: Path, separate=False):
         assert status == 206 and body == expected[-17:]
     for method, path, headers in [
             ("POST", base.path, {}), ("GET", "/wrong/0.m3u8", {}),
+            ("GET", base.path + "?view=1", {}), ("HEAD", base.path + "?view=1", {}),
             ("GET", base.path + "?upstream=x", {}), ("GET", base.path, {"Host": "example.invalid"}),
             ("GET", base.path, {"Range": "bytes=3-2"}), ("GET", "/missing", {})]:
         assert get(base, path, method, headers)[0] == 404
     status, headers, body = get(base, base.path, "HEAD")
     assert status == 200 and not body and headers.get_content_type() == "video/mp4"
+    assert get(base, base.path + "?view=1", headers={"Range": "bytes=0-511"})[0] == 404
     total = int(headers["Content-Length"])
     status, headers, body = get(base, base.path, headers={"Range": "bytes=0-511"})
     assert status == 206 and body[4:8] == b"ftyp" and b"moov" in body

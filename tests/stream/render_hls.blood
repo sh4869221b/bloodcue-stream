@@ -36,6 +36,7 @@ priv fn render_hls(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRead,s
     if (try setup(mut app,q)) is .Err(_) {return 107u8}
     defer {cleanup(mut app)}
     if !app.m.config.offline || !app.m.config.muted || !app.m.pending_demo || !probe_draft(mut app,q) {return 108u8}
+    if step=="pcm" && env("BLOODCUE_SEEK_PORT")!="" {return seek_trial(mut app)}
     if step=="pixels" {
         if app.m.timeout!=0 || !wait_playing(mut app) || !hls_source_test(app) {return 109u8}
         let origin=app.p.v.avc.first_pts

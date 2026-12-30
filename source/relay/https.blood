@@ -58,8 +58,8 @@ priv fn media_started(session:HttpSession,query:MediaRequest) -> u64 needs {Win}
     if query is .Grant { .. } {session.start} else {Win.ticks()}
 }
 
-priv fn media_response(session:HttpSession,query:MediaRequest) -> MediaReply
-    needs {Win,StreamNet} fails {HttpFailure}
+priv fn media_response(session:HttpSession,query:MediaRequest,lane:ReadLane) -> MediaReply
+    needs {Win,StreamNet,std.Unsafe} fails {HttpFailure}
 {
     let started=media_started(session,query)
     check_request_since(session,started)?
@@ -91,7 +91,7 @@ priv fn media_response(session:HttpSession,query:MediaRequest) -> MediaReply
                 content:.Binary,limit:if resource.key_only {16u64} else if delivery.playlist(resource) {4194304u64} else {67108864u64}}
         }
     }
-    send_media(session,request,extra,accept_range,operation,started)?
+    send_media(session,request,extra,accept_range,operation,started,lane)?
 }
 
 /// A watch signed with an account is distinct from the subsequent
@@ -109,7 +109,7 @@ priv fn watch_problem(e:HttpFailure,signed:bool) -> browse.Failure {
     if signed {browse_failure(e)} else {media_problem(e)}
 }
 priv fn permit_stream(q:PlayQuery,cancel:u64) -> Permit
-    needs {Win,StreamNet} fails {browse.Failure}
+    needs {Win,StreamNet,std.Unsafe} fails {browse.Failure}
 {
     let id=q.id
     let login=q.login
@@ -128,7 +128,7 @@ priv fn permit_stream(q:PlayQuery,cancel:u64) -> Permit
     if login is .Some(_) && (browse.viewer_problem(raw,id) ?? .Some(.Invalid)) is .Some(issue) {fail issue}
     let .Some(right)=(delivery.access(raw,id,q.quality) ?? .None) else {fail .Unavailable}
     let query=MediaRequest.Grant {access:move right,id:id.clone(),login:login.clone()}
-    let reply=try {media_response(session,query)?} catch {e=>{
+    let reply=try {media_response(session,query,ReadLane {})?} catch {e=>{
         relay_http_failure(.Grant,e)
         fail media_problem(e)
     }}
@@ -146,17 +146,20 @@ priv fn covers(prefix:str,path:str) -> bool {
 }
 
 priv fn failed_fragment(resource:delivery.Resource,e:HttpFailure) -> browse.Failure needs {Win} {
+    if e is .Cancelled {return .Cancelled}
     let phase=if resource.key_only {RelayPhase.Identity}
         else if delivery.playlist(resource) {RelayPhase.Manifest} else {RelayPhase.Media}
     relay_http_failure(phase,e)
     fragment_problem(e)
 }
 
-priv layer Fragments.Https(grant:Permit,session:HttpSession): Fragments needs {Win,StreamNet} {
-    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
+priv layer Fragments.Https(grant:Permit,session:HttpSession,reader:ReadLane): Fragments needs {Win,StreamNet,std.Unsafe} {
+    fn fetch(resource:delivery.Resource,range:str,view:u64) -> MediaChunk fails {browse.Failure} {
         let bid=if resource.origin==.Delivery && covers(grant.scope,resource.path) {grant.bid.clone()} else {""}
         let query=MediaRequest.Fragment {resource:resource.clone(),range:range.clone(),bid}
-        let reply=try {media_response(session,query)?} catch {e=>fail failed_fragment(resource,e)}
+        let lane=reader
+        lane.view=view
+        let reply=try {media_response(session,query,lane)?} catch {e=>fail failed_fragment(resource,e)}
         let .Chunk(c)=reply else {fail .Invalid}
         move c
     }
@@ -169,7 +172,7 @@ test "HLS response headers cannot expand cookie scope or inject downstream heade
     assert resource_mime("video/mp4\r\nFake: header")=="" && resource_mime("text/html")==""
 }
 
-priv fn stream_worker(block:u64) needs {Win,StreamNet,Cng,std.Unsafe} fails {browse.Failure} {
+priv fn stream_worker(block:u64) needs {Win,StreamNet,Cng,Callbacks,std.Unsafe} fails {browse.Failure} {
     let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
     let q=std.json.decode_bytes<PlayQuery>(input_copy(block)) ?? fail .Invalid
     if !browse.watch_id(q.id) || cancelled(cancel) {fail .Cancelled}
@@ -187,7 +190,9 @@ priv fn stream_worker(block:u64) needs {Win,StreamNet,Cng,std.Unsafe} fails {bro
     // traffic. Each request still sets its own host, scope and headers.
     let session=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
     defer {close_http(move session)}
-    provide {Fragments.Https(grant,session)} {serve_stream(block,grant.root,q.notice,move comments)?}
+    let reader=media_reader(block+COMMIT_LOCK) ?? MediaReader {}
+    defer {close_reader_lane(mut reader)}
+    provide {Fragments.Https(grant,session,reader.lane)} {serve_stream(block,grant.root,q.notice,move comments)?}
 }
 
 test "only the signed watch 401 is login evidence, never a permit or CDN status" {

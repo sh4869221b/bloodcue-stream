@@ -86,13 +86,13 @@ priv struct MediaChunk {
     manifest:bool=false
 }
 priv service Fragments {
-    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure}
+    fn fetch(resource:delivery.Resource,range:str,view:u64) -> MediaChunk fails {browse.Failure}
 }
 
 priv fn obtain(mut t:delivery.Routes,q:delivery.Read) -> MediaChunk needs {Fragments} fails {browse.Failure} {
     if q.index>=t.items.len() || t.items[q.index].key_only {fail .Invalid}
     let resource=t.items[q.index].clone()
-    let chunk=Fragments.fetch(resource,q.range)?
+    let chunk=Fragments.fetch(resource,q.range,q.view)?
     if delivery.playlist(resource) || chunk.manifest {
         if chunk.range!="" {fail .Invalid}
         let text=std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move chunk.data)) ?? fail .Invalid
@@ -109,6 +109,10 @@ priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay)
     let size:[i32;1]=[16]
     let conn=StreamNet.accept(fd,mut peer,mut size)
     if conn==BAD_HANDLE {return}
+    if relay.observe {
+        relay.serial+=1
+        log("seekdiag=accept us=${std.perf.now_ns()/1000} id=${relay.serial}")
+    }
     let transferred=false
     defer {if !transferred {let _=StreamNet.close(conn)}}
     if peer[1]!=LOCALHOST || size[0]!=16 || cancelled(cancel) {return}
@@ -117,6 +121,7 @@ priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay)
     let .Some(header)=receive_header(conn) else {return}
     let .Some(q)=delivery.authorize(t,header) else {reject_read(conn,cancel,"404 Not Found");return}
     if q.movie {
+        if !valid_view(relay.state,q.view) {reject_read(conn,cancel,"404 Not Found");return}
         let result=try begin_movie(conn,cancel,mut t,mut relay,q)
         if result is .Ok(queued) {transferred=queued;return}
         if result is .Err(e) {

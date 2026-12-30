@@ -156,9 +156,12 @@ def probe(exe, folder, scale, *, old=False, decode=False, gap=None):
                 code, headers, body = get(base, base.path, "HEAD")
                 assert code == status and not body, (code, status)
                 if code == 200:
-                    code, _, prefix = get(base, base.path, headers={"Range": "bytes=0-8191"})
+                    # The sidx ends at the aligned start of the first slot.
+                    code, _, prefix = get(base, base.path, headers={"Range": "bytes=0-65535"})
                     assert code == 206
                     index = check_header(prefix, init, scale, int(headers["Content-Length"]))
+                    if not old:
+                        assert (prefix.index(b"sidx") - 4 + len(index)) % 65536 == 0
             finally:
                 if directory.is_dir():
                     (directory / "stop.txt").write_bytes(b"1")

@@ -70,7 +70,7 @@ priv fn fixture_range(bytes:[u8],range:str) -> MediaChunk fails {browse.Failure}
 }
 
 priv layer Fragments.Fixture(directory:str): Fragments needs {Win} {
-    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
+    fn fetch(resource:delivery.Resource,range:str,view:u64) -> MediaChunk fails {browse.Failure} {
         let .Some(name)=fixture_name(resource.path) else {fail .Invalid}
         if resource.key_only!=name.ends_with(".key") || (resource.key_only && range!="") {fail .Invalid}
         if name=="index.m3u8" {
@@ -88,9 +88,11 @@ priv layer Fragments.Fixture(directory:str): Fragments needs {Win} {
 
 @c_fn("bc_demo_relay")
 pub fn serve_demo(block:u64) -> u32 {
-    provide {std.Unsafe} {provide {Win,StreamNet,Cng} {
+    provide {std.Unsafe} {provide {Win,StreamNet,Cng,Callbacks} {
         let directory=std.bytes.to_str(input_copy(block)) ?? return 1u32
         let root=delivery.initial("https://delivery.domand.nicovideo.jp/fixture/index.m3u8") ?? return 2u32
+        let port=env("BLOODCUE_SEEK_PORT")
+        if port!="" {return seek_relay(block,root,port)}
         provide {Fragments.Fixture(directory)} {
             if (try serve_stream(block,root,0,.None)) is .Err(e) {
                 publish_relay(block,.Failed(e))

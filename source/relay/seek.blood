@@ -1,0 +1,80 @@
+namespace player
+
+@derive(Copy)
+priv struct Landing {picture:delivery.AccessPoint,sound:delivery.AccessPoint}
+priv struct MovieView {id:u64=0,index:Vec<u8>=[],failure:Option<browse.Failure>=.None}
+
+priv fn point_of(m:delivery.Movie,w:Window,track:u64,at:Option<u64>) -> Option<delivery.AccessPoint> {
+    if w.data.len()<=8 || w.index>=m.groups.len() {return .None}
+    // The last eight bytes describe the zero padding synthesized by pump_movie.
+    for clock in m.clocks {
+        if clock.track==track {
+            return delivery.access_point(w.data[0..w.data.len()-8],m.prefix.len()+m.groups[w.index].offset,clock,at)
+        }
+    }
+    .None
+}
+
+/// The UI selects the time over the job's private control block. HTTP
+/// can only refer to a view that is already selected or being prepared.
+priv fn valid_view(state:ViewState,id:u64) -> bool {
+    id==state.active || (state.pending!=0 && id==state.pending)
+}
+priv fn foreground(state:ViewState) -> u64 {
+    if state.pending==0 {state.active} else {state.pending}
+}
+
+/// Pause previous ranges while the candidate opens. On refusal they
+/// resume at the same byte. Only discard them after a successful change.
+priv fn select_view(mut relay:MovieRelay,state:ViewState) needs {Win,StreamNet} {
+    if relay.state.active==state.active && relay.state.pending==state.pending {return}
+    if state.active!=relay.state.active {
+        relay.live=std.mem.replace(mut relay.offer,MovieView {})
+    }
+    if relay.offer.id!=state.pending {relay.offer=MovieView {}}
+    relay.state=state
+    for c in mut relay.clients {
+        if c.peer==BAD_HANDLE || valid_view(state,c.view) {continue}
+        if relay.trace.enabled {trace_end(c,.Stopped)}
+        let _=StreamNet.close(c.peer)
+        c.peer=BAD_HANDLE
+    }
+}
+
+/// Save only the index bytes. They are immutable for the lifetime of
+/// both per-track readers and all their overlapping Range requests.
+priv fn build_view(t:delivery.Routes,mut relay:MovieRelay) -> MovieView
+    needs {Fragments,Win,Cng} fails {browse.Failure}
+{
+    let at=relay.state.target
+    let id=relay.state.pending
+    if id==0 || at==0 || at>relay.layout.duration*10+bloodcue.SECOND {fail .Invalid}
+    let view=MovieView {id}
+    let .Some(start)=relay.opening else {return view}
+    let .Some(pair)=delivery.seek_groups(relay.layout.groups,relay.layout.audio,at/10) else {return view}
+    let request=WindowRead {id:relay.serial,view:id,indexing:true}
+    let v=window_index(t,mut relay,pair.video,request)?
+    let track=if relay.layout.audio_id!=0 {1u64} else {relay.layout.video_id}
+    let picture=point_of(relay.layout,relay.cache[v],track,.Some(at/10))
+    if picture is .Some(pic) {
+        let a=window_index(t,mut relay,pair.audio,request)?
+        let sound=point_of(relay.layout,relay.cache[a],relay.layout.sound,.Some(at/10))
+        if sound is .Some(pcm) {view.index=delivery.seek_index(start.picture,start.sound,pic,pcm) ?? []}
+    }
+    if relay.trace.enabled {
+        log("relaydiag=index view=$id target_us=${at/10} video_group=${pair.video} audio_group=${pair.audio} active=${view.index.len()!=0}")
+    }
+    view
+}
+
+test "a refused view can resume old ranges but a committed seek rejects their generation" {
+    let initial=ViewState {}
+    let preparing=ViewState {active:2,pending:3,target:1800000000}
+    let kept=ViewState {active:2}
+    let switched=ViewState {active:3}
+    assert valid_view(initial,0) && !valid_view(initial,1)
+    assert !valid_view(preparing,0) && valid_view(preparing,2) && valid_view(preparing,3)
+    assert foreground(preparing)==3 && foreground(kept)==2 && foreground(switched)==3
+    assert valid_view(kept,2) && !valid_view(kept,3)
+    assert !valid_view(switched,2) && valid_view(switched,3)
+}

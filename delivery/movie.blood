@@ -50,7 +50,7 @@ priv fn box_copy(data:[u8],key:str) -> Option<Vec<u8>> {
     .Some(data[b.start..b.end].to_vec())
 }
 
-priv struct Header { clocks:Vec<TrackClock>=[],head:Vec<u8>, tracks:Vec<u8>=[],defaults:Vec<u8>=[], id:u64=0, scale:u64 }
+priv struct Header { clocks:Vec<TrackClock>=[],head:Vec<u8>, tracks:Vec<u8>=[],defaults:Vec<u8>=[], id:u64=0, sound:u64=0, scale:u64 }
 priv fn parse_init(data:[u8],split:bool,sound:bool) -> Option<Header> {
     if data.len()>4194304 {return .None}
     let moov=box_copy(data,"moov")?
@@ -81,6 +81,7 @@ priv fn parse_init(data:[u8],split:bool,sound:bool) -> Option<Header> {
             put(mut track,p,if sound {2u64} else {1u64})
         }
         if type_id==be("vide",0) || sound {out.id=id}
+        if type_id==be("soun",0) && out.sound==0 {out.sound=id}
         out.clocks.push(media_clock(track,be(track,p))?)
         out.tracks.push_bytes(track)
     }
@@ -93,19 +94,26 @@ priv fn parse_init(data:[u8],split:bool,sound:bool) -> Option<Header> {
         let id=be(defaults,12)
         if !ids.contains(id) || !seen.insert(id) {return .None}
         if split {put(mut defaults,12,if sound {2u64} else {1u64})}
+        if be(defaults,8)==0 {
+            for c in mut out.clocks {
+                if c.track==be(defaults,12) {c.default_flags=be(defaults,28)}
+            }
+        }
         out.defaults.push_bytes(defaults)
     }
     if seen.len()!=ids.len() {return .None}
     .Some(move out)
 }
 
-pub struct Group { video:u64,protection:Protection=.Clear,first:u64,end:u64,offset:u64=0,size:u64=0 }
+pub struct Group { video:u64,protection:Protection=.Clear,first:u64,end:u64,start:u64=0,offset:u64=0,size:u64=0 }
 pub struct Movie {
     prefix:Vec<u8>=[]
     groups:Vec<Group>=[]
     audio:Vec<Part>=[]
     video_id:u64=0
     audio_id:u64=0
+    sound:u64=0
+    duration:u64=0
     clocks:Vec<TrackClock>=[]
     first_reference:u64=0
     max_slot:u64=0
@@ -166,7 +174,7 @@ pub fn timed_movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64,mu
     timing.output=timing.source
     timing.ticks=movie_ticks(v.duration,header.scale)
     for c in header.clocks {if c.track==header.id {timing.video_hz=c.scale}}
-    let result=Movie {video_id:header.id}
+    let result=Movie {video_id:header.id,sound:if split {2u64} else {header.sound},duration:v.duration}
     if split {
         let h=parse_init(sound,true,true) ?? fail .AudioInit
         timing.audio_scale=h.scale
@@ -199,6 +207,16 @@ pub fn timed_movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64,mu
     let index:Vec<u8>=[]
     for value in [0u64,if split {1u64} else {result.video_id},1000000,0,0,plan.spans.len()] {
         word(mut index,value)
+    }
+    // MF rounds HTTP reads down to a block boundary before a moof.
+    // Align the first slot as well as all the subsequent 64 KiB slots
+    // so that a cold seek does not fetch the preceding window for padding.
+    let end_of_index=result.prefix.len()+8+index.len()+plan.spans.len()*12
+    let extra=((end_of_index+65535)/65536)*65536-end_of_index
+    if extra!=0 {
+        if extra<8 {extra+=65536}
+        result.prefix.push_bytes(free_box(extra) ?? fail .Layout)
+        result.prefix.resize_u8(result.prefix.len()+extra-8,0)
     }
     // Offset of the first 31-bit sidx referenced_size, after the box header.
     result.first_reference=result.prefix.len()+8+index.len()
