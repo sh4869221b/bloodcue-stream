@@ -4,7 +4,7 @@ namespace delivery
 /// once from the opening group, before the reader can request a seek.
 /// Track IDs here have already been mapped to their output identities.
 @derive(Copy)
-pub struct TrackClock { track:u64,scale:u64,edit:u64,shift:u64=0 }
+pub struct TrackClock { track:u64,scale:u64,edit:u64,shift:u64=0,default_flags:u64=0 }
 
 priv fn read_time(data:[u8],p:u64,wide:bool) -> u64 {
     if wide {std.bytes.load_u64_be(data,p)} else {be(data,p)}

@@ -113,6 +113,12 @@ def check_landings(results, events, speed, pipeline, variant):
     for r in results[1:]:
         gen = r["gen"]
         grouped = {e["seekdiag"]: e for e in events if e.get("gen") == gen}
+        if variant == "refusal" and gen in (2, 3):
+            old = grouped["begin"]
+            kept = grouped["refusal"]
+            if not old["from"] < kept["media"] < old["target"] or kept["view"] != 1 or "primed" in grouped:
+                raise ValueError("A refused seek replaced the playing reader")
+            continue
         begin, primed, shown, progress = [grouped[k] for k in ("begin","primed","present","progress")]
         target = begin["target"]
         marker = target // 60_000_000
@@ -157,7 +163,9 @@ def check_landings(results, events, speed, pipeline, variant):
 def trial(exe, folder, logs, speed, mode, variant):
     label = f"{mode}-{speed}x-{variant}"
     delay = 1.2 if variant == "stall" else 0
-    with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-") as root, origin(folder, delay=delay) as (port, requests):
+    refuse = variant == "refusal"
+    with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-") as root, origin(
+            folder, delay=delay, refusal=refuse) as (port, requests):
         profile = Path(root)
         daily.profile(profile, "Stream", renderer=mode)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
@@ -179,9 +187,11 @@ def trial(exe, folder, logs, speed, mode, variant):
             print(label, line, flush=True)
     results, events = report(kept, label)
     (logs / f"{label}.json").write_text(json.dumps(results, indent=2) + "\n")
-    if proc.returncode or "contract=hls-seek" not in trace or len(results) != (5 if delay else 10):
+    if proc.returncode or "contract=hls-seek" not in trace or len(results) != (5 if delay or refuse else 13):
         raise RuntimeError(f"Seek trial {label} exited with {proc.returncode}")
     check_reads(events, requests)
+    if refuse and [req["status"] for req in requests if "status" in req] != [429, 403]:
+        raise ValueError("A failed fragment was retried or skipped")
     _, pipeline = renderer.pipeline_details(rows, mode, check_native=True)
     check_landings(results, events, speed, pipeline, variant)
     if not any(r.get("engine") == "synthetic-pcm-clock" for r in rows):
@@ -205,7 +215,7 @@ def main():
     shutil.copyfile(ROOT / "bloodcue-core/testdata/sync.mp4", exe.parent / "sync.mp4")
     failures = []
     for mode, speed, variant in [(m, n, v) for m in ("D3D11","D3D12Native") for n in (1,2)
-                                 for v in (("plain","indexed","stall") if m == "D3D11" else ("indexed",))]:
+                                 for v in (("plain","indexed","stall","refusal") if m == "D3D11" else ("indexed",))]:
         try:
             trial(exe, folder, args.logs, speed, mode, variant)
         except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:

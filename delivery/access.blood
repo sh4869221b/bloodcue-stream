@@ -6,17 +6,19 @@ namespace delivery
 @derive(Copy)
 pub struct AccessPoint {track:u64,time:u64,offset:u64,traf:u8}
 
-priv fn first_time(data:[u8],head:Box,decode:Box,run:Box) -> Option<u64> {
+priv fn first_time(data:[u8],head:Box,decode:Box,run:Box,defaults:u64) -> Option<u64> {
     if head.end-head.start<16 || decode.end-decode.start<16 || run.end-run.start<16 ||
        data[head.start+8]!=0 || data[decode.start+8]>1 || data[run.start+8]>1 {return .None}
     let wide=data[decode.start+8]==1
-    if wide && decode.end-decode.start<20 {return .None}
+    if decode.end-decode.start!=(if wide {20u64} else {16u64}) ||
+       (be(data,decode.start+8)&0xffffff)!=0 {return .None}
     let dts=read_time(data,decode.start+12,wide)
     let options=be(data,head.start+8)
-    if (options&1)!=0 || (options&0x10000)!=0 {return .None}
+    if (options&0x02003a)!=options {return .None}
     let p=head.start+16
     for bit in [2u64,8,16] {if (options&bit)!=0 {p+=4}}
-    let flags=0u64
+    // Per-sample flags override tfhd, which overrides trex.
+    let flags=defaults
     if (options&32)!=0 {
         if p+4>head.end {return .None}
         flags=be(data,p)
@@ -25,7 +27,7 @@ priv fn first_time(data:[u8],head:Box,decode:Box,run:Box) -> Option<u64> {
     if p!=head.end {return .None}
     let fields=be(data,run.start+8)&0xffffff
     let count=be(data,run.start+12)
-    if count==0 || (fields&0x404)==0x404 {return .None}
+    if count==0 || (fields&0x404)==0x404 || (fields&0xf05)!=fields {return .None}
     p=run.start+16
     if (fields&1)!=0 {p+=4}
     if (fields&4)!=0 {
@@ -52,10 +54,14 @@ priv fn first_time(data:[u8],head:Box,decode:Box,run:Box) -> Option<u64> {
     .Some(dts+delta)
 }
 
-/// A tfra offset addresses the moof, not the HTTP slot, mdat or media
-/// segment. Use the first run of the first matching track fragment.
-pub fn access_point(data:[u8],base:u64,track:u64) -> Option<AccessPoint> {
-    if track==0 || base>std.u64.MAX-data.len() {return .None}
+/// The opening must be independently decodable. In a later window
+/// multiple moofs can serve the same track (e.g. several AAC cuts).
+/// Choose the latest verified start at or before the requested time.
+pub fn access_point(data:[u8],base:u64,clock:TrackClock,at:Option<u64>) -> Option<AccessPoint> {
+    let track=clock.track
+    if track==0 || clock.scale==0 || clock.scale>0xffffffff || base>std.u64.MAX-data.len() {return .None}
+    let limit=if at is .Some(us) {clock_ticks(us,1000000,clock.scale)} else {0u64}
+    let best:Option<AccessPoint>=.None
     for item in boxes(data,0,data.len())? {
         if item.kind!=be("moof",0) {continue}
         let ordinal=0u64
@@ -68,16 +74,17 @@ pub fn access_point(data:[u8],base:u64,track:u64) -> Option<AccessPoint> {
             if be(data,head.start+12)!=track {continue}
             if ordinal>255 {return .None}
             let decode=one(records,"tfdt")?
-            for run in records {
-                if run.kind==be("trun",0) {
-                    let time=first_time(data,head,decode,run)?
-                    return .Some(AccessPoint {track,time,offset:base+item.start,traf:ordinal.to_u8()})
-                }
-            }
-            return .None
+            let run=for row in records {if row.kind==be("trun",0) {break row}} else {return .None}
+            let value=first_time(data,head,decode,run,clock.default_flags)
+            let .Some(time)=value else {if at is .None {return .None};continue}
+            let point=AccessPoint {track,time,offset:base+item.start,traf:ordinal.to_u8()}
+            if at is .None {return .Some(point)}
+            if time>clock.edit && time-clock.edit>limit {continue}
+            if best is .Some(prior) && time<=prior.time {continue}
+            best=.Some(point)
         }
     }
-    .None
+    best
 }
 
 /// A version-one tfra is needed for files or track clocks beyond 32 bits.

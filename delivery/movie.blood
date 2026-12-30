@@ -94,6 +94,11 @@ priv fn parse_init(data:[u8],split:bool,sound:bool) -> Option<Header> {
         let id=be(defaults,12)
         if !ids.contains(id) || !seen.insert(id) {return .None}
         if split {put(mut defaults,12,if sound {2u64} else {1u64})}
+        if be(defaults,8)==0 {
+            for c in mut out.clocks {
+                if c.track==be(defaults,12) {c.default_flags=be(defaults,28)}
+            }
+        }
         out.defaults.push_bytes(defaults)
     }
     if seen.len()!=ids.len() {return .None}

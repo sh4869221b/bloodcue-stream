@@ -70,7 +70,7 @@ priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64,move comments:O
     let advertised=false
     while !cancelled(cancel) {
         select_view(mut relay,relay_view(block+COMMIT_LOCK))
-        match pump_clients(fd,t,mut relay,cancel,notice) {
+        match pump_clients(fd,t,mut relay,cancel,notice,block+COMMIT_LOCK) {
             .Continue => continue
             .Closed => return
             .Accept => {}

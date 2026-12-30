@@ -1,5 +1,9 @@
 namespace delivery
 
+priv fn initial_point(data:[u8],base:u64,track:u64) -> Option<AccessPoint> {
+    access_point(data,base,TrackClock {track,scale:1000,edit:0},.None)
+}
+
 priv fn access_traf(id:u64,time:u64,flags:u64,options:u64,version:u64,delta:u64) -> Vec<u8> {
     let fields:Vec<u8>=[]
     for value in [0x00020038u64,id,512,123,flags] {word(mut fields,value)}
@@ -38,15 +42,15 @@ test "a tfra names real mapped moofs, selected tracks and 64-bit presentation ti
     let video=access_traf(9,0x100000000,0x01010000,0xe01,0,1024)
     let audio=access_traf(3,48000,0x02000000,0x201,0,0)
     let mux=access_pair(video,audio)
-    let picture=access_point(mux,base,9).get()?
-    let sound=access_point(mux,base,3).get()?
+    let picture=initial_point(mux,base,9).get()?
+    let sound=initial_point(mux,base,3).get()?
     assert picture.time==0x100000400 && picture.offset==base && picture.traf==1
     assert sound.time==48000 && sound.offset==base && sound.traf==2
-    assert access_point(mux,base,4) is .None && access_point(mux,std.u64.MAX,9) is .None
+    assert initial_point(mux,base,4) is .None && initial_point(mux,std.u64.MAX,9) is .None
     let halves=access_pair(video,[])
     let pos=halves.len()
     halves.push_bytes(access_pair(audio,[]))
-    let split=access_point(halves,base,3).get()?
+    let split=initial_point(halves,base,3).get()?
     assert split.offset==base+pos && split.traf==1
     let v=AccessPoint {track:9,time:1024,offset:8192,traf:1}
     let a=AccessPoint {track:3,time:0,offset:8192,traf:2}
@@ -68,20 +72,44 @@ test "a tfra names real mapped moofs, selected tracks and 64-bit presentation ti
 
 test "missing, dependent, non-sync and truncated starts never become random access hints" {
     for flags in [0u64,0x01000000,0x01010000,0x02010000,0x03000000] {
-        assert access_point(access_pair(access_traf(1,100,flags,1,0,0),[]),4096,1) is .None
+        assert initial_point(access_pair(access_traf(1,100,flags,1,0,0),[]),4096,1) is .None
     }
     for options in [0xf01u64,0xb05,0x800] {
         let flags=if options==0x800 {0x02000000u64} else {0x01010000u64}
         let traf=access_traf(1,150,flags,options,1,0xffffffce)
         let valid=access_pair(traf,[])
-        assert access_point(valid,4096,1).get()?.time==100
+        assert initial_point(valid,4096,1).get()?.time==100
         for n in 0..traf.len() {
-            assert access_point(access_pair(traf[0..n],[]),4096,1) is .None
+            assert initial_point(access_pair(traf[0..n],[]),4096,1) is .None
         }
     }
     for traf in [access_traf(1,0,0x02000000,0x800,1,0xfffffff0),
                  access_traf(1,std.u64.MAX,0x02000000,0x800,0,1),
                  access_traf(1,0,0x02000000,0x404,0,0)] {
-        assert access_point(access_pair(traf,[]),4096,1) is .None
+        assert initial_point(access_pair(traf,[]),4096,1) is .None
     }
+}
+
+test "the selected moof covers the target after edit offsets and inherited sample flags" {
+    let c=TrackClock {track:2,scale:48000,edit:1024,default_flags:0x02000000}
+    let first=access_traf(2,1024,0x02000000,1,0,0)
+    let data=access_pair(first,[])
+    let next=data.len()
+    data.push_bytes(access_pair(access_traf(2,49024,0x02000000,1,0,0),[]))
+    data.push_bytes(access_pair(access_traf(2,97024,0x01010000,1,0,0),[]))
+    data.push_bytes(access_pair(access_traf(2,145024,0x02000000,1,0,0),[]))
+    assert access_point(data,128,c,.Some(999999)).get()?.offset==128
+    assert access_point(data,128,c,.Some(1000000)).get()?.offset==128+next
+    assert access_point(data,128,c,.Some(2999999)).get()?.time==49024
+    assert access_point(data,128,c,.Some(3000000)).get()?.time==145024
+    let inherited=first[0..24].to_vec()
+    put(mut inherited,0,24)
+    put(mut inherited,8,0x020018)
+    inherited.push_bytes(first[28..first.len()])
+    let later=access_pair(inherited,[])
+    assert access_point(later,128,c,.None).get()?.time==1024
+    c.default_flags=0
+    assert access_point(later,128,c,.None) is .None
+    c.edit=0
+    assert access_point(data,128,c,.Some(1000)) is .None
 }

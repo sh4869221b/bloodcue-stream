@@ -9,8 +9,8 @@ priv struct MediaReader {job:Job=Job {},lane:ReadLane=ReadLane {}}
 @derive(Copy)
 priv struct ReadSlot {
     wake:u64,done:u64,cancel:u64
-    conn:u64=0,req:u64=0,size:u32=0,n:u32=0,ok:bool=false,code:u32=0,detached:bool=false
-    stamp:u64=0,used:u64=0
+    conn:u64=0,req:u64=0,stamp:u64=0
+    used:u32=0,count:u32=0,code:u32=0,ok:bool=false,detached:bool=false
 }
 @derive(Copy)
 priv struct ReadTrace {stamp:u64=0,signal:u64=0,used:u64=0}
@@ -42,17 +42,17 @@ priv fn close_reader_lane(mut reader:MediaReader) needs {Win} {
 priv fn read_loop(block:u64) -> u32 needs {Win,std.Unsafe} {
     let ptr=std.ffi.MutPtr.from_raw<ReadSlot>(block+8)
     let data=Vec.filled<u8>(65536,0)
+    Win.srw_lock(block)
+    let wake=ptr.read().wake
+    Win.srw_unlock(block)
     loop {
-        Win.srw_lock(block)
-        let idle=ptr.read()
-        Win.srw_unlock(block)
-        if Win.wait(idle.wake,0xffffffff)!=0 {return 1u32}
+        if Win.wait(wake,0xffffffff)!=0 {return 1u32}
         Win.srw_lock(block)
         let op=ptr.read()
         Win.srw_unlock(block)
         if op.req==0 {return 0u32}
         let n:[u32;1]=[0]
-        let ok=Win.read(op.req,mut data,op.size,mut n)!=0
+        let ok=Win.read(op.req,mut data,op.count,mut n)!=0
         let code=if ok {0u32} else {Win.last_error()}
         let count=if ok {n[0]} else {0u32}
         if PROBE_ROUTES && op.stamp!=0 && count!=0 {
@@ -64,7 +64,7 @@ priv fn read_loop(block:u64) -> u32 needs {Win,std.Unsafe} {
             let _=Win.close(op.req)
             let _=Win.close(op.conn)
             if PROBE_ROUTES && op.stamp!=0 {
-                log("seekdiag=body us=${std.perf.now_ns()/1000} start=${op.stamp} bytes=${op.used+count.to_u64()} complete=false detached=true")
+                log("seekdiag=body us=${std.perf.now_ns()/1000} start=${op.stamp} bytes=${op.used+count} complete=false detached=true")
             }
             Win.srw_lock(block)
             op.req=0
@@ -74,7 +74,7 @@ priv fn read_loop(block:u64) -> u32 needs {Win,std.Unsafe} {
             op.req=0
             op.ok=ok
             op.code=code
-            op.n=count
+            op.count=count
             ptr.write(op)
             let _=Win.signal(op.done)
         }
@@ -94,7 +94,8 @@ priv fn queue_read(lane:ReadLane,conn:u64,req:u64,size:u32,trace:ReadTrace) -> b
     defer {Win.srw_unlock(lane.block)}
     let previous=ptr.read()
     if previous.req!=0 {return false}
-    ptr.write(ReadSlot {wake:lane.wake,done:lane.done,cancel:previous.cancel,conn,req,size,stamp:trace.stamp,used:trace.used})
+    ptr.write(ReadSlot {wake:lane.wake,done:lane.done,cancel:previous.cancel,conn,req,count:size,
+                        stamp:trace.stamp,used:trace.used.to_u32()})
     if Win.signal(lane.wake)!=0 {return true}
     ptr.write(previous)
     false
@@ -122,8 +123,8 @@ priv fn media_read(lane:ReadLane,mut conn:u64,mut req:u64,mut data:Vec<u8>,size:
         if ready==0 {
             let op=ptr.read()
             if !op.ok {fail http_error(.Read,op.code)}
-            if op.n!=0 {Win.copy_out(mut data[used..used+size],lane.block+8+std.mem.size_of<ReadSlot>(),op.n.to_u64())}
-            return op.n.to_u64()
+            if op.count!=0 {Win.copy_out(mut data[used..used+size],lane.block+8+std.mem.size_of<ReadSlot>(),op.count.to_u64())}
+            return op.count.to_u64()
         }
         if ready==258 && foreground(relay_view(lane.gate))==lane.view {continue}
         Win.srw_lock(lane.block)

@@ -20,6 +20,10 @@ priv fn seek_body(session:HttpSession,port:u16,name:str,lane:ReadLane) -> Vec<u8
     defer {if req!=0 {let _=Win.close(req)}}
     if Win.option(req,63,[7],4)==0 || Win.send(req,wide(""),0,[0],0,0,0)==0 ||
         Win.receive(req,0)==0 {fail .Partial}
+    let status:[u32;1]=[0]
+    let size:[u32;1]=[4]
+    if Win.headers(req,0x20000013,0,mut status,mut size,0)==0 {fail native_http_failure(.Headers)}
+    if status[0]!=200 {fail .Status(status[0])}
     let .Some(length)=response_length(req,4194304)? else {fail .Truncated}
     if name=="v18.cmfv" {progress.signal=fragment_started()}
     defer {if progress.signal!=0 {let _=Win.shut(progress.signal)}}
@@ -97,6 +101,7 @@ priv fn seek_point(mut app:App,gen:u64,second:u64) -> bool needs {Win,Callbacks,
     if app.s.hot!=SEEK {return false}
     let .Seek {target,..}=app.m.drag else {return false}
     let from=app.p.t.media
+    let previous=app.p.views.active
     let epoch=app.p.a.epochs
     let before=app.p.stats.presents
     let decoded=app.p.v.decoded
@@ -107,6 +112,14 @@ priv fn seek_point(mut app:App,gen:u64,second:u64) -> bool needs {Win,Callbacks,
     log("seekdiag=begin us=${start/1000} gen=$gen second=$second target=$target from=$from rate=$rate")
     if Win.post(h,0x202,0,lp)==0 || (try pump(mut app)) is .Err(_) || !(app.m.drag is .Idle) {return false}
     let ready=std.perf.now_ns()
+    if env("BLOODCUE_COMPARE")=="refusal" && (gen==2 || gen==3) {
+        if previous==0 || app.p.views.active!=previous || app.m.notice!=SEEK_REFUSED ||
+            app.p.a.epochs!=epoch || app.p.t.media!=from || !app.p.a.running {return false}
+        if !advance_test(mut app,250) || app.p.t.media<=from || app.p.t.media>=target ||
+            app.p.stats.presents<=before || !app.p.a.running || !hls_source_test(app) {return false}
+        log("seekdiag=refusal us=${std.perf.now_ns()/1000} gen=$gen view=$previous media=${app.p.t.media}")
+        return true
+    }
     let video=app.p.v.pts
     let marker=picture_marker(app.p.v)
     report_reads(app.p.a.reads,app.p.v.reads)
@@ -134,7 +147,9 @@ priv fn seek_trial(mut app:App) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if env("BLOODCUE_COMPARE")=="plain" {app.p.views=SeekViews {}}
     let delayed=env("BLOODCUE_COMPARE")=="stall"
     let gen=0u64
-    let destinations:Vec<u64>=if delayed {[10u64,96,168,96]} else {[10u64,22,10,180,10,180,180,96,168]}
+    let destinations:Vec<u64>=if delayed {[10u64,96,168,96]}
+        else if env("BLOODCUE_COMPARE")=="refusal" {[96u64,180,168,144]}
+        else {[10u64,22,10,180,10,180,180,96,168,214,24,144]}
     for second in destinations {
         gen+=1
         if second==168 && delayed {

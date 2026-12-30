@@ -1,12 +1,18 @@
 namespace player
 
+@derive(Copy)
 priv struct Landing {picture:delivery.AccessPoint,sound:delivery.AccessPoint}
 priv struct MovieView {id:u64=0,index:Vec<u8>=[],failure:Option<browse.Failure>=.None}
 
-priv fn point_of(m:delivery.Movie,w:Window,track:u64) -> Option<delivery.AccessPoint> {
+priv fn point_of(m:delivery.Movie,w:Window,track:u64,at:Option<u64>) -> Option<delivery.AccessPoint> {
     if w.data.len()<=8 || w.index>=m.groups.len() {return .None}
     // The last eight bytes describe the zero padding synthesized by pump_movie.
-    delivery.access_point(w.data[0..w.data.len()-8],m.prefix.len()+m.groups[w.index].offset,track)
+    for clock in m.clocks {
+        if clock.track==track {
+            return delivery.access_point(w.data[0..w.data.len()-8],m.prefix.len()+m.groups[w.index].offset,clock,at)
+        }
+    }
+    .None
 }
 
 /// The UI selects the time over the job's private control block. HTTP
@@ -49,10 +55,10 @@ priv fn build_view(t:delivery.Routes,mut relay:MovieRelay) -> MovieView
     let request=WindowRead {id:relay.serial,view:id,indexing:true}
     let v=window_index(t,mut relay,pair.video,request)?
     let track=if relay.layout.audio_id!=0 {1u64} else {relay.layout.video_id}
-    let picture=point_of(relay.layout,relay.cache[v],track)
+    let picture=point_of(relay.layout,relay.cache[v],track,.Some(at/10))
     if picture is .Some(pic) {
         let a=window_index(t,mut relay,pair.audio,request)?
-        let sound=point_of(relay.layout,relay.cache[a],relay.layout.sound)
+        let sound=point_of(relay.layout,relay.cache[a],relay.layout.sound,.Some(at/10))
         if sound is .Some(pcm) {view.index=delivery.seek_index(start.picture,start.sound,pic,pcm) ?? []}
     }
     if relay.trace.enabled {

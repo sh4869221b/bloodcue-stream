@@ -143,6 +143,26 @@ priv fn load_window(t:delivery.Routes,mut m:delivery.Movie,index:u64,view:u64,mu
     Window {index,data:move data}
 }
 
+// Opening two readers requires both the video and the AAC moof in the
+// opening slot. Keep it inside the existing four-slot / 64 MiB budget
+// when at least three ordinary working slots remain.
+priv fn replace_window(cache:[Window],indexed:bool) -> u64 {
+    let last=cache.len()-1
+    if indexed && cache.len()==4 && cache[last].index==0 {last-1} else {last}
+}
+
+test "the opening survives reopens only with room for three ordinary slots" {
+    let entries:Vec<Window>=[]
+    for i in 0..4u64 {entries.push(Window {index:3-i,data:[]})}
+    assert replace_window(entries,false)==3 && replace_window(entries,true)==2
+    for i in 0..3u64 {
+        entries.swap(i,3)
+        assert replace_window(entries,true)==3
+        assert replace_window(entries[0..i+1],true)==i
+        entries.swap(i,3)
+    }
+}
+
 /// Reuse recently requested groups for the independent video and PCM
 /// readers. Retain at most four entries and never grow with VOD duration.
 priv fn window_index(t:delivery.Routes,mut relay:MovieRelay,index:u64,request:WindowRead) -> u64 needs {Fragments,Win,Cng} fails {browse.Failure} {
@@ -156,7 +176,7 @@ priv fn window_index(t:delivery.Routes,mut relay:MovieRelay,index:u64,request:Wi
         let fresh=load_window(t,mut relay.layout,index,request.view,mut relay.clocks,mut relay.keys,mut relay.trace)?
         let bound=std.num.max(1u64,std.num.min(4u64,67108864u64/relay.layout.max_slot))
         if i<bound {relay.cache.push(move fresh)}
-        else {i-=1;relay.cache[i]=move fresh}
+        else {i=replace_window(relay.cache,relay.opening is .Some(_));relay.cache[i]=move fresh}
     }
     while i>0 {relay.cache.swap(i,i-1);i-=1}
     0u64
@@ -178,7 +198,7 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
         }
         let first=load_window(t,mut layout,0,0,mut clocks,mut relay.keys,mut relay.trace)?
         let track=if layout.audio_id!=0 {1u64} else {layout.video_id}
-        if point_of(layout,first,track) is .Some(picture) && point_of(layout,first,layout.sound) is .Some(sound) {
+        if point_of(layout,first,track,.None) is .Some(picture) && point_of(layout,first,layout.sound,.None) is .Some(sound) {
             relay.opening=.Some(Landing {picture,sound})
         }
         relay.clocks=move clocks
@@ -301,8 +321,8 @@ priv fn movie_poll(fd:u64,clients:[Transfer],view:u64) -> MoviePoll {
 
 @derive(Copy,Eq)
 priv enum RelayEvent { Continue, Accept, Closed }
-priv fn pump_clients(fd:u64,t:delivery.Routes,mut relay:MovieRelay,cancel:u64,notice:u64) -> RelayEvent
-    needs {Win,StreamNet,Fragments,Cng}
+priv fn pump_clients(fd:u64,t:delivery.Routes,mut relay:MovieRelay,cancel:u64,notice:u64,gate:u64) -> RelayEvent
+    needs {Win,StreamNet,Fragments,Cng,std.Unsafe}
 {
     // Wait for either a new range or a writable reader. Waiting for
     // accepts alone stalls delivery when Media Foundation drains a socket.
@@ -312,6 +332,9 @@ priv fn pump_clients(fd:u64,t:delivery.Routes,mut relay:MovieRelay,cancel:u64,no
     if ready==0 || cancelled(cancel) {return .Continue}
     if relay.observe && ((watch.fields[1]>>16)&256)!=0 {
         log("seekdiag=listen us=${std.perf.now_ns()/1000} id=${relay.serial+1}")
+    }
+    if ((watch.fields[1]>>16)&256)!=0 && foreground(relay_view(gate))!=foreground(relay.state) {
+        return .Accept
     }
     for k in 1..watch.count {
         let events=(watch.fields[2*k+1]>>16)&0xffff
@@ -329,7 +352,9 @@ priv fn pump_clients(fd:u64,t:delivery.Routes,mut relay:MovieRelay,cancel:u64,no
             } else if result is .Err(e) {
                 // A pending view takes priority. Keep the exact position
                 // of the old transfer until the UI commits or rolls back.
-                if e==.Cancelled && !cancelled(cancel) {return .Continue}
+                if e==.Cancelled && !cancelled(cancel) && foreground(relay_view(gate))!=client.view {
+                    return .Continue
+                }
                 // Headers are already committed. No second HTTP response.
                 relay_failure(relay.trace,e,.Some(client))
                 end=.Failed

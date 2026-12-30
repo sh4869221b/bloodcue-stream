@@ -95,7 +95,7 @@ def generate(folder):
 
 
 @contextmanager
-def origin(folder, *, delay=0):
+def origin(folder, *, delay=0, refusal=False):
     names = set(json.loads((folder / "manifest.json").read_bytes()))
     requests = []
 
@@ -120,6 +120,13 @@ def origin(folder, *, delay=0):
             data = (folder / name).read_bytes()
             entry = dict(name=name, size=len(data), sent=0)
             requests.append(entry)
+            if refusal and name in ("v30.cmfv", "v28.cmfv"):
+                code = 429 if name == "v30.cmfv" else 403
+                entry.update(status=code, size=0)
+                self.send_response(code)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Content-Type", "application/octet-stream")
