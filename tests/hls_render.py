@@ -180,7 +180,7 @@ def run(args):
             group = [t for t in trials if t["speed"] == speed and t["actual"] == mode and not t["fallback"]]
             if group:
                 metrics = ("uploaded_fps", "presents_s", "p95_ms", "peak_lag_ms", "forward_ms",
-                           "back_ms", "steady_cpu_one_core_pct", "underruns")
+                           "back_ms", "forward_present_ms", "back_present_ms", "steady_cpu_one_core_pct", "underruns")
                 print("median", speed, mode, len(group),
                       json.dumps({k: round(median(t[k] for t in group), 3) for k in metrics}), flush=True)
 
