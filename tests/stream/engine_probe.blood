@@ -13,7 +13,9 @@ priv fn probe_draft(mut app:App,q:Launch) -> bool needs {Win,Callbacks,std.Unsaf
     app.sources.stage.job=demo_relay(q)
     app.sources.stage.job.thread!=0
 }
-priv fn probe_engine(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+priv fn probe_engine(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let render=env("BLOODCUE_HLS_RENDER")
+    if render!="" {return render_hls(q,render)}
     let entire=env("BLOODCUE_HLS_END")=="1"
     let settings=Settings {offline:true,volume:if entire {0u64} else {50u64}}
     if !atomic_write(join_path(q.profile,"settings.json"),std.json.encode(settings),.Create) {return 41u8}

@@ -1,0 +1,61 @@
+namespace player
+
+// In-process test transport, real loopback service, real MF readers.
+// Stop before opening a local demo movie so every trace has one pipeline.
+// The packaged executable has neither the test source nor this entry.
+priv fn compressed_hls(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+    let job=demo_relay(q)
+    if job.thread==0 {return 101u8}
+    defer {let _=collect(mut job,.Discard)}
+    let start=Win.ticks()
+    while Win.ticks()-start<10000 {
+        if relay_state(job) is .Some(state) {
+            let .Ready(endpoint)=state else {return 102u8}
+            if !own_source(endpoint.url) || !check_avc_file(endpoint.url,1920,true) {return 103u8}
+            log("contract=renderer-hls-avc")
+            return 0u8
+        }
+        Win.sleep(15)
+    }
+    104u8
+}
+
+priv fn hls_source_test(app:App) -> bool needs {Win} {
+    app.m.demo && app.m.watch_id==browse.DEMO_ID && app.m.media==watch_address(browse.DEMO_ID) &&
+        app.m.diagnostics.route==.Stream && app.sources.live.thread!=0 && !ready_job(app.sources.live) &&
+        app.p.pin==0 && app.p.v.reader!=0 && app.p.v.ready && app.p.v.view.w==1920 && app.p.v.view.h==1080 &&
+        (!(app.p.v.path is .Native12) || own_source(app.p.v.source)) && no_browser(app)
+}
+
+priv fn render_hls(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if !q.explicit || !q.demo || basename(q.media)!="sync.mp4" ||
+        !basename(parent_dir(q.profile)).starts_with("BloodCueStreamProbe-Hls-") {return 105u8}
+    if step=="avc" {return compressed_hls(q)}
+    if step!="pcm" && step!="xaudio" && step!="pixels" {return 106u8}
+    let app=App {}
+    if (try setup(mut app,q)) is .Err(_) {return 107u8}
+    defer {cleanup(mut app)}
+    if !app.m.config.offline || !app.m.config.muted || !app.m.pending_demo || !probe_draft(mut app,q) {return 108u8}
+    if step=="pixels" {
+        if app.m.timeout!=0 || !wait_playing(mut app) || !hls_source_test(app) {return 109u8}
+        let origin=app.p.v.avc.first_pts
+        if origin>bloodcue.SECOND/10 || !hardware_probe12(mut app,q,origin) || !hls_source_test(app) {return 110u8}
+        log("contract=renderer-hls-pixels")
+        return 0u8
+    }
+    if app.m.timeout!=7 {return 111u8}
+    let start=Win.ticks()
+    let sampled=false
+    while !app.m.done {
+        let pulse=player_step(mut app,start) ?? return 112u8
+        if pulse is .Exit {break}
+        if !sampled && app.p.stats.started!=0 && std.perf.now_ns()-app.p.stats.started>=1600000000 {
+            if (app.p.a.master==0)!=(step=="pcm") || !hls_source_test(app) || !probe_pcm_progress(app.p) {return 113u8}
+            log("probe=hls-active-$step")
+            sampled=true
+        }
+    }
+    if !sampled || !hls_source_test(app) || !probe_pcm_progress(app.p) {return 114u8}
+    log("contract=renderer-hls")
+    0u8
+}

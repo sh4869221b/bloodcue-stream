@@ -25,6 +25,7 @@ jobs:
       core: ${{ steps.player.outputs.core }}
       motion: ${{ steps.motion.outputs.sha256 }}
       reference: ${{ steps.baseline.outputs.sha256 }}
+      hls: ${{ steps.rendition.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -57,7 +58,13 @@ jobs:
           echo "sha256=$(sha256sum dist/daily-motion.mp4 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Check AVC profiles, framing, reference pictures and B-frame order in Blood
         if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
-        run: python3 bloodcue-core/tests/perf/avc.py dist/daily-motion.mp4
+        run: python3 bloodcue-core/tests/perf/avc.py dist/daily-motion.mp4 --unsupported dist/nonflat.mp4
+      - name: Remux the same GOPs as the Local trial and verify every packet
+        id: rendition
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        run: |
+          python3 tests/hls_render.py --generate
+          echo "sha256=$(sha256sum dist/render-hls/manifest.json | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Check out the matching v0.1.3 HLS probe and Core
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -104,7 +111,9 @@ jobs:
             dist/BloodCue-Stream-win-x64.zip
             dist/BloodCueStreamProbe.exe
             dist/daily-motion.mp4
+            dist/nonflat.mp4
             dist/mock-hls/
+            dist/render-hls/
             dist/ReferenceProbe.exe
             dist/daily-hls/identity/
           if-no-files-found: error
@@ -147,6 +156,17 @@ jobs:
         env:
           PROBE: ${{ needs.build.outputs.probe }}
         run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE -SaveRendererFrames
+      - name: Verify H.264 order, seeks, PCM and three requests through Stream's synthetic HLS relay
+        if: >-
+          !cancelled() && github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          PROBE: ${{ needs.build.outputs.probe }}
+          MOTION: ${{ needs.build.outputs.motion }}
+          MANIFEST: ${{ needs.build.outputs.hls }}
+        run: >-
+          python tests/hls_render.py --probe-sha $env:PROBE --motion-sha $env:MOTION
+          --manifest-sha $env:MANIFEST --synthetic-pcm --runs 1 --logs dist/hls-trial
       - name: Verify identity HLS with loopback-only fixtures and native Media Foundation
         shell: pwsh
         run: |
@@ -285,6 +305,10 @@ jobs:
           path: |
             dist/BloodCueStreamProbe.exe
             dist/daily-motion.mp4
+            dist/render-hls/
+            tests/hls_render.py
+            bloodcue-core/tests/daily.py
+            bloodcue-core/tests/renderer.py
             bloodcue-core/tests/native-video.ps1
             bloodcue-core/tests/save-synthetic-frames.ps1
             bloodcue-core/tests/login-storage.ps1
