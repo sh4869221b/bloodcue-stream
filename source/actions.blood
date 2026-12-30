@@ -157,3 +157,8 @@ priv fn open_overview_link(mut app:App,r:browse.Route) needs {Win} {
     }
     visit(mut app,route)
 }
+
+priv fn open_related_video(mut app:App,work:browse.Work,details:bool) needs {Win} {
+    let card=browse.Card {route:browse.Route {section:.Watch,key:work.id.clone()},title:work.title.clone()}
+    activate_card(mut app,card,if details {CATALOG_DETAIL} else {PLAY_ROW})
+}
