@@ -71,8 +71,14 @@ priv fn load_movie(mut t:delivery.Routes,mut keys:IdentityKeys,mut trace:RelayTr
     let separate=if audio.init==0 {Vec.new<u8>()} else {media_part(t,mut keys,audio.init,audio.init_protection,0,mut trace)?}
     trace.audio=separate.len()
     if trace.enabled {log("relaydiag=init video=${trace.video} audio=${trace.audio}")}
-    try {delivery.prepare_movie(video,audio,init,separate,choice.bandwidth)?} catch {
-        issue=>{trace.phase=.Movie(issue);fail .Unavailable}
+    let timing=delivery.MovieTiming {}
+    let result=try delivery.timed_movie(video,audio,init,separate,choice.bandwidth,mut timing)
+    if trace.enabled && timing.video_scale!=0 {
+        log("relaydiag=duration video_scale=${timing.video_scale} audio_scale=${timing.audio_scale} video_hz=${timing.video_hz} audio_hz=${timing.audio_hz} mvhd_in=${timing.source} mvhd_out=${timing.output} ticks=${timing.ticks}")
+    }
+    match result {
+        .Ok(m)=>move m
+        .Err(issue)=>{trace.phase=.Movie(issue);fail .Unavailable}
     }
 }
 

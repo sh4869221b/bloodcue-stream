@@ -8,10 +8,9 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 from urllib.parse import urlsplit
 
-from hls_probe import get
+from hls_probe import get, wait_relay
 
 RESOLUTIONS = ("256x144", "1920x1080")
 SENTINEL = "synthetic-private-value"
@@ -131,11 +130,7 @@ def trial(exe, folder, *, old=False, trace=True, decode=False, fault="", padded=
         ready = profile / "relay.txt"
         with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
-                end = time.monotonic() + 20
-                while not ready.exists() and time.monotonic() < end and proc.poll() is None:
-                    time.sleep(0.03)
-                assert ready.is_file()
-                base = urlsplit(ready.read_text())
+                base = urlsplit(wait_relay(proc, ready, 20))
                 assert base.hostname == "127.0.0.1"
                 rejected = (fault and fault != "body") or (high and old)
                 status = 403 if fault == "403" else 502 if rejected else 200

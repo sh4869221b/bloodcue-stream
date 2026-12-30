@@ -14,6 +14,20 @@ import time
 from urllib.parse import urlsplit
 
 
+def wait_relay(proc, ready: Path, seconds: float) -> str:
+    # A completed rename can be visible before Win32 releases the writer's
+    # exclusive handle. Read the complete endpoint under the original timeout.
+    deadline = time.monotonic() + seconds
+    while proc.poll() is None:
+        try:
+            return ready.read_text(encoding="utf-8")
+        except (FileNotFoundError, PermissionError):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.03)
+    raise RuntimeError(f"Relay stopped before startup. Probe status {proc.poll()}")
+
+
 def fixture(dest: Path, identity=False, hd=None) -> None:
     dest.mkdir(parents=True, exist_ok=False)
     clip = Path(__file__).resolve().parents[1] / "bloodcue-core/testdata/sync.mp4"
@@ -224,12 +238,7 @@ def launch(args, control=False):
             return
         proc = subprocess.Popen(cmd, env=env)
         try:
-            end = time.monotonic() + 30
-            while not ready.exists() and time.monotonic() < end and proc.poll() is None:
-                time.sleep(0.05)
-            if not ready.exists():
-                raise RuntimeError(f"Relay not ready. Probe status {proc.poll()}")
-            url = ready.read_text(encoding="utf-8")
+            url = wait_relay(proc, ready, 30)
             if control:
                 result = hls_identity.read_movie(get, urlsplit(url))
             elif protected:

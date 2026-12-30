@@ -28,7 +28,7 @@ priv fn relay_phase(phase:RelayPhase) -> str {
         .VideoInit=>"video-init", .AudioInit=>"audio-init"
         .Movie(issue)=>match issue {
             .Input=>"movie-input", .VideoInit=>"parse-video-init", .AudioInit=>"parse-audio-init"
-            .AudioClock=>"audio-scale", .DurationMismatch=>"duration-mismatch", .Duration=>"movie-duration"
+            .AudioClock=>"audio-scale", .DurationMismatch=>"duration-mismatch", .DurationZero=>"duration-zero"
             .FileType=>"file-type", .SeekPlan=>"seek-plan", .Layout=>"layout", .ReferenceSize=>"index-size"
         }
         .VideoRead=>"video-read", .AudioRead=>"audio-read"

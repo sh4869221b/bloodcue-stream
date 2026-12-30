@@ -58,7 +58,7 @@ priv fn parse_init(data:[u8],split:bool,sound:bool) -> Option<Header> {
     let head=one(entries,"mvhd")?
     let ext=one(entries,"mvex")?
     let mvhd=moov[head.start..head.end].to_vec()
-    if mvhd.len()<108 || mvhd[8]>1 {return .None}
+    if mvhd.len()<108 || mvhd[8]>1 || (mvhd[8]==1 && mvhd.len()<120) {return .None}
     let scale=be(mvhd,if mvhd[8]==1 {28u64} else {20u64})
     if scale==0 || scale>1000000000 {return .None}
     let out=Header {head:move mvhd,scale}
@@ -131,18 +131,46 @@ pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Opti
 
 @derive(Copy,Eq)
 pub enum MovieIssue {
-    Input,VideoInit,AudioInit,AudioClock,DurationMismatch,Duration,FileType,SeekPlan,Layout,ReferenceSize
+    Input,VideoInit,AudioInit,AudioClock,DurationMismatch,DurationZero,FileType,SeekPlan,Layout,ReferenceSize
+}
+
+/// Numeric fields only. Movie timescales are distinct from the individual
+/// mdhd clocks. A muxed playlist need not have a separate audio header.
+@derive(Copy)
+pub struct MovieTiming {
+    video_scale:u64=0
+    audio_scale:u64=0
+    video_hz:u64=0
+    audio_hz:u64=0
+    source:u8=0
+    output:u8=0
+    ticks:u64=0
 }
 
 /// Keep transport and UI error mapping outside the format parser.
 pub fn prepare_movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Movie fails {MovieIssue} {
+    let timing=MovieTiming {}
+    timed_movie(v,a,init,sound,bandwidth,mut timing)?
+}
+
+pub fn timed_movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64,mut timing:MovieTiming)
+    -> Movie fails {MovieIssue}
+{
+    timing=MovieTiming {}
     let split=a.init!=0
     if v.parts.len()==0 || v.parts.len()>65535 || v.duration==0 || v.duration>86400000000 ||
         bandwidth>1000000000 || split!=(sound.len()>0) {fail .Input}
     let header=parse_init(init,split,false) ?? fail .VideoInit
+    timing.video_scale=header.scale
+    timing.source=header.head[8]
+    timing.output=timing.source
+    timing.ticks=movie_ticks(v.duration,header.scale)
+    for c in header.clocks {if c.track==header.id {timing.video_hz=c.scale}}
     let result=Movie {video_id:header.id}
     if split {
         let h=parse_init(sound,true,true) ?? fail .AudioInit
+        timing.audio_scale=h.scale
+        timing.audio_hz=h.clocks[0].scale
         if !normalize_audio(mut h.tracks,h.scale,header.scale) {fail .AudioClock}
         if a.parts.len()==0 ||
             a.duration>v.duration+2000000 || v.duration>a.duration+2000000 {fail .DurationMismatch}
@@ -154,18 +182,9 @@ pub fn prepare_movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64)
         result.audio=a.parts.clone()
     }
     result.clocks=move header.clocks
-    let duration=(v.duration/1000000)*header.scale+(v.duration%1000000*header.scale+500000)/1000000
-    if duration==0 {fail .Duration}
-    if header.head[8]==0 {
-        if duration>0xffffffff {fail .Duration}
-        put(mut header.head,24,duration)
-    } else {
-        header.head.put_u64_be(32,duration)
-    }
-    let end:Vec<u8>=[]
-    word(mut end,if duration>0xffffffff {0x01000000u64} else {0u64})
-    if duration>0xffffffff {end.push_u64_be(duration)}
-    else {word(mut end,duration)}
+    if timing.ticks==0 {fail .DurationZero}
+    let end=write_movie_duration(mut header.head,timing.ticks)
+    timing.output=header.head[8]
     let extensions:Vec<u8>=[]
     atom(mut extensions,"mehd",end)
     extensions.push_bytes(header.defaults)

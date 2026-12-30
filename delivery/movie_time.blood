@@ -1,5 +1,39 @@
 namespace delivery
 
+/// EXTINF is accumulated in microseconds. Round once to the nearest movie
+/// tick (half up). The separate whole and fractional products fit u64 for
+/// every accepted duration (24 hours) and timescale (up to 1 GHz).
+priv fn movie_ticks(us:u64,scale:u64) -> u64 {
+    (us/1000000)*scale+(us%1000000*scale+500000)/1000000
+}
+
+/// A fragmented file can start with a version-zero mvhd of unknown length.
+/// Promote it when the final VOD duration no longer fits (all ones denotes
+/// unknown). Keep the movie timescale and widen the two unsigned dates.
+/// The original rate, volume, matrix and next_track_ID follow the duration.
+/// The returned mehd payload declares the very same number of ticks.
+priv fn write_movie_duration(mut head:Vec<u8>,ticks:u64) -> Vec<u8> {
+    let wide=ticks>=0xffffffff
+    if head[8]==0 && wide {
+        let extended:Vec<u8>=[]
+        word(mut extended,head.len()+12)
+        extended.push_bytes(head[4..12])
+        extended[8]=1
+        extended.push_u64_be(be(head,12))
+        extended.push_u64_be(be(head,16))
+        word(mut extended,be(head,20))
+        extended.push_u64_be(ticks)
+        extended.push_bytes(head[28..head.len()])
+        head=move extended
+    } else if head[8]==1 {
+        head.put_u64_be(32,ticks)
+    } else {put(mut head,24,ticks)}
+    let end:Vec<u8>=[]
+    word(mut end,if wide {0x01000000u64} else {0u64})
+    if wide {end.push_u64_be(ticks)} else {word(mut end,ticks)}
+    move end
+}
+
 /// tkhd.duration and elst.segment_duration use the movie timescale. Keep
 /// mdhd, tfdt, trun and elst.media_time in the original track's units.
 priv fn rescale(mut b:Vec<u8>,p:u64,wide:bool,source:u64,target:u64) -> bool {

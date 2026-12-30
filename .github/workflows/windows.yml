@@ -101,7 +101,7 @@ jobs:
           path: stable-relay
           persist-credentials: false
           submodules: true
-      - name: Build the stable relay probe and short opening fixtures
+      - name: Build the stable relay probe, burst and long-clock fixtures
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[relay-diagnostics]')
         id: relay
         run: |
@@ -110,6 +110,7 @@ jobs:
           cp stable-relay/rebuild-*/BloodCueStreamProbe.exe dist/StableRelayProbe.exe
           echo "sha256=$(sha256sum dist/StableRelayProbe.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           python3 tests/relay_diagnostics.py dist/relay-fixtures
+          python3 tests/relay_duration.py dist/relay-fixtures/long
       - name: Pass the exact synthetic test inputs to Windows
         id: store
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -159,7 +160,7 @@ jobs:
         env:
           SHA256: ${{ needs.build.outputs.archive }}
         run: ./bloodcue-core/tests/windows-smoke.ps1 -Sha256 $env:SHA256 -Stream
-      - name: Reproduce the source reader error and verify 144p and 1080p startup
+      - name: Reproduce both reader failures and verify 1080p startup and long seeks
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[relay-diagnostics]')
         shell: pwsh
         env:
@@ -175,6 +176,8 @@ jobs:
           }
           python tests/relay_diagnostics.py dist/relay-fixtures --exe dist/BloodCueStreamProbe.exe --baseline dist/StableRelayProbe.exe
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic startup comparison failed' }
+          python tests/relay_duration.py dist/relay-fixtures/long --exe dist/BloodCueStreamProbe.exe --baseline dist/StableRelayProbe.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic movie duration comparison failed' }
           $file = 'BloodCue-Stream-win-x64.zip'
           if ($env:SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
               (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$file").Hash -ne $env:SHA256) {
