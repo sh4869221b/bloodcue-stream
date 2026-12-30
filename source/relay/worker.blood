@@ -63,7 +63,8 @@ priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64,move comments:O
     let .Some(port)=listen_local(fd) else {fail .Network}
     let .Some(t)=delivery.routes(root,port,secret[0..48].clone()) else {fail .Invalid}
     let relay=MovieRelay {}
-    defer {close_transfers(relay.clients);close_keys(mut relay.keys)}
+    relay.trace.enabled=env("BLOOD_TRACE")=="1"
+    defer {close_transfers(relay.clients,relay.trace.enabled);close_keys(mut relay.keys)}
     publish_relay(block,.Ready(RelayReady {url:delivery.link(t,0),comments:move comments}))
     while !cancelled(cancel) {
         match pump_clients(fd,t,mut relay,cancel,notice) {

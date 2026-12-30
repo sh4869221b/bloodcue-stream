@@ -24,6 +24,19 @@ priv fn decode_stream(url:str) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     log("engine=decoded-video")
     if data.audio==0 || !sample_at(data.audio,.Audio,0) {return 93u8}
     log("engine=decoded-pcm")
+    if env("BLOODCUE_LONG_CLOCK")=="1" {
+        // Both the existing reader and a seek beyond 32-bit movie time
+        // must remain usable. Only the test source uses a 10 MHz mvhd.
+        if data.length<432*bloodcue.SECOND-bloodcue.SECOND/10 ||
+            data.length>432*bloodcue.SECOND+bloodcue.SECOND/10 {return 94u8}
+        for second in [430u64,5u64] {
+            let at=second*bloodcue.SECOND
+            if !seek_reader(data.reader,at) || !sample_at(data.reader,.Video,at) {return 95u8}
+            if !seek_reader(data.audio,at) || !sample_at(data.audio,.Audio,at) {return 96u8}
+            log("engine=wide-seek second=$second")
+        }
+        return 0u8
+    }
     if data.length<15*bloodcue.SECOND || data.length>17*bloodcue.SECOND {return 94u8}
     let target=5*bloodcue.SECOND
     if !seek_reader(data.reader,target) || !sample_at(data.reader,.Video,target) {return 95u8}

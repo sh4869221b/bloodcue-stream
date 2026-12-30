@@ -1,0 +1,106 @@
+namespace player
+
+// The relay only reports closed labels and numeric measurements. Never
+// interpolate a request, a playlist attribute, a resource or a response.
+@derive(Copy)
+priv enum RelayPhase {
+    Watch,Grant,Manifest,Media,Identity,Master,Variant,VideoList,AudioList,
+    VideoRendition,AudioRendition,VideoInit,AudioInit,Movie(delivery.MovieIssue),
+    VideoRead,AudioRead,VideoUnwrap,AudioUnwrap,VideoMap,AudioMap,
+    Capacity,Origin,Clock,Padding,Range,Transfer
+}
+
+@derive(Copy)
+priv struct RelayTrace {
+    enabled:bool=false
+    phase:RelayPhase=.Master
+    group:u64=0
+    slot:u64=0
+    video:u64=0
+    audio:u64=0
+}
+
+priv fn relay_phase(phase:RelayPhase) -> str {
+    match phase {
+        .Watch=>"watch", .Grant=>"grant", .Manifest=>"playlist", .Media=>"media", .Identity=>"identity"
+        .Master=>"master", .Variant=>"variant", .VideoList=>"video-list", .AudioList=>"audio-list"
+        .VideoRendition=>"video-rendition", .AudioRendition=>"audio-rendition"
+        .VideoInit=>"video-init", .AudioInit=>"audio-init"
+        .Movie(issue)=>match issue {
+            .Input=>"movie-input", .VideoInit=>"parse-video-init", .AudioInit=>"parse-audio-init"
+            .AudioClock=>"audio-scale", .DurationMismatch=>"duration-mismatch", .DurationZero=>"duration-zero"
+            .FileType=>"file-type", .SeekPlan=>"seek-plan", .Layout=>"layout", .ReferenceSize=>"index-size"
+        }
+        .VideoRead=>"video-read", .AudioRead=>"audio-read"
+        .VideoUnwrap=>"video-unwrap", .AudioUnwrap=>"audio-unwrap"
+        .VideoMap=>"video-fragment", .AudioMap=>"audio-fragment", .Capacity=>"capacity"
+        .Origin=>"identify-origin", .Clock=>"map-origin", .Padding=>"padding"
+        .Range=>"range", .Transfer=>"transfer"
+    }
+}
+
+priv fn relay_reason(e:browse.Failure) -> str {
+    match e {
+        .Invalid=>"invalid", .Incomplete=>"incomplete", .Offline=>"offline", .Login=>"login"
+        .Refused=>"refused", .Busy=>"busy", .Network=>"network", .Missing=>"missing"
+        .Unavailable=>"unavailable", .Cancelled=>"cancelled"
+    }
+}
+
+priv fn relay_http_failure(phase:RelayPhase,e:HttpFailure) needs {Win} {
+    if env("BLOOD_TRACE")!="1" {return}
+    let status=match e {.Status(code)|.Retry {code,..}=>code,_=>0u32}
+    let code=match e {.Native {code,..}=>code,_=>0u32}
+    let kind=match e {
+        .Native {step,..}=>match step {
+            .Open=>"open",.Timeouts=>"timeouts",.Wait=>"wait",.Connect=>"connect",.Request=>"request"
+            .Option=>"option",.Send=>"send",.Receive=>"receive",.Headers=>"headers",.Read=>"read"
+        }
+        .Status(_)=>"status",.Retry {..}=>"retry",.Cancelled=>"cancelled",.Deadline=>"deadline"
+        .TooLarge=>"too-large",.Partial=>"partial",.Truncated=>"truncated",.Empty=>"empty"
+        .InvalidUtf8=>"invalid-utf8",.SessionUnavailable=>"session-unavailable"
+    }
+    log("relaydiag=http stage=${relay_phase(phase)} error=$kind status=$status win32=$code")
+}
+
+priv fn relay_failure(t:RelayTrace,e:browse.Failure,active:Option<Transfer>) needs {Win} {
+    if !t.enabled {return}
+    let status=if e==.Refused {403u32} else {502u32}
+    let expected=0u64
+    let sent=0u64
+    let phase="before"
+    if active is .Some(c) {
+        status=c.status
+        expected=c.end-c.start
+        sent=c.position-c.start
+        phase="body"
+    }
+    log("relaydiag=error phase=$phase stage=${relay_phase(t.phase)} error=${relay_reason(e)} local=$status expected=$expected sent=$sent group=${t.group} slot=${t.slot} video=${t.video} audio=${t.audio}")
+}
+
+@derive(Copy)
+priv enum TransferEnd { Complete,Peer,Write,Stopped,Failed }
+
+priv fn trace_end(c:Transfer,end:TransferEnd) needs {Win} {
+    let reason=match end {
+        .Complete=>"complete",.Peer=>"peer",.Write=>"write",.Stopped=>"stopped",.Failed=>"failed"
+    }
+    log("relaydiag=close phase=body local=${c.status} expected=${c.end-c.start} sent=${c.position-c.start} reason=$reason")
+}
+
+priv fn trace_variant(root:str,choice:delivery.Variant) needs {Win} {
+    let info=delivery.primary_hint(root)
+    let codec=match info.codec {
+        .Avc=>"avc",.Hevc=>"hevc",.Av1=>"av1",.Vp9=>"vp9",.Unknown=>"unknown"
+    }
+    let separate=choice.audio!=0
+    log("relaydiag=variant width=${info.width} height=${info.height} codec=$codec bandwidth=${choice.bandwidth} separate=$separate")
+}
+
+test "relay diagnostics distinguish restricted, unavailable and local stages" {
+    assert relay_reason(.Busy)=="busy" && relay_reason(.Refused)=="refused"
+    assert relay_phase(.Movie(.VideoInit))=="parse-video-init"
+    assert relay_phase(.Movie(.AudioInit))=="parse-audio-init"
+    assert relay_phase(.Movie(.Layout))=="layout" && relay_phase(.Movie(.SeekPlan))=="seek-plan"
+    assert relay_phase(.VideoMap)=="video-fragment" && relay_phase(.Origin)=="identify-origin"
+}
