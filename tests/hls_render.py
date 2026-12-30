@@ -23,7 +23,7 @@ import renderer
 BINARY = "BloodCueStreamProbe.exe"
 ALLOWED = ("candidate=", "support=", "texture=", "h264=", "renderer=", "display=", "pipeline=",
            "engine=", "error=", "probe=", "contract=", "video=", "startup=", "stream=", "recovery=",
-           "event=tick ", "event=seek ", "event=close ", "picture=staged ", "cost=decoder ")
+           "event=tick ", "event=seek ", "event=avc_seek ", "event=close ", "picture=staged ", "cost=decoder ")
 
 
 def sha(file):
@@ -125,6 +125,11 @@ def extra_test(root, exe, inputs, logs, step):
         device, _ = renderer.pipeline_details(rows, renderer.NATIVE, require_hardware=True)
         renderer.native_surfaces(rows, device)
         if (len([s for s in trace if s.startswith("probe=nv12-pts-") and "-bytes-3110400-changed-0-peak-0-" in s]) != 4
+                or [int(r["frame"]) for r in rows if r.get("probe") == "landing_detail"
+                    and r["same_output"] == "true" and int(r["pts"]) <= int(r["target"]) < int(r["next_pts"])
+                    and int(r["poc"]) == 2 * (int(r["frame"]) % 120)] != [120, 373, 65, 300]
+                or not all(any(line.startswith(f"probe=aperture-{i}-observed-{i}-y-0-uv-0-") for line in trace)
+                           for i in (120, 373, 65, 300))
                 or not any(r.get("voice") == "true" and r.get("same_output") == "true" for r in rows)
                 or any(int(r.get("underruns", 0)) for r in rows)):
             raise ValueError("HLS native hardware or decoded image mismatch")

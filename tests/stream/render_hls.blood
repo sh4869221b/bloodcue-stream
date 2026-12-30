@@ -11,7 +11,7 @@ priv fn compressed_hls(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     while Win.ticks()-start<10000 {
         if relay_state(job) is .Some(state) {
             let .Ready(endpoint)=state else {return 102u8}
-            if !own_source(endpoint.url) || !check_avc_file(endpoint.url,1920,true) {return 103u8}
+            if !own_source(endpoint.url) || !check_avc_file(endpoint.url,1920,true,true) {return 103u8}
             log("contract=renderer-hls-avc")
             return 0u8
         }
