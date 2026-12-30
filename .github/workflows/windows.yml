@@ -51,7 +51,7 @@ jobs:
         run: bloodcue-core/tools/ci-player.sh
       - name: Generate one moving 1080p60 input for both versions
         id: motion
-        if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
+        if: github.event_name == 'pull_request' && (github.head_ref == 'experiment/d3d12-present' || contains(github.event.pull_request.body, '[daily-performance]'))
         run: |
           python3 bloodcue-core/tests/perf/motion.py dist/daily-motion.mp4
           echo "sha256=$(sha256sum dist/daily-motion.mp4 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
@@ -173,11 +173,23 @@ jobs:
           python bloodcue-core/tests/daily.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
           --software --seek --motion dist/daily-motion.mp4 $env:MOTION
           --probes dist/ReferenceProbe.exe $env:OLD dist/BloodCueStreamProbe.exe $env:NEW
-      - name: Retain only the Windows-tested distribution for the main commit
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Exercise both renderers at 1x and 2x with moving 1080p60 and CPU video
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
         shell: pwsh
         env:
           SHA256: ${{ needs.build.outputs.archive }}
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: >-
+          python bloodcue-core/tests/renderer.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
+          --software --motion dist/daily-motion.mp4 $env:MOTION
+      - name: Verify the Windows-tested distribution and write its checksum
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present')
+        shell: pwsh
+        env:
+          SHA256: ${{ needs.build.outputs.archive }}
+          MOTION: ${{ needs.build.outputs.motion }}
         run: |
           $file = 'BloodCue-Stream-win-x64.zip'
           if ($env:SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
@@ -185,6 +197,13 @@ jobs:
             throw 'The Windows-tested archive differs from the Linux build.'
           }
           [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), "$env:SHA256  $file`n", [Text.Encoding]::ASCII)
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            if ($env:MOTION -cnotmatch '^[a-f0-9]{64}$' -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath dist/daily-motion.mp4).Hash -ne $env:MOTION) {
+              throw 'The moving fixture differs from the Linux build.'
+            }
+            Add-Content -LiteralPath dist/SHA256SUMS.txt -Value "$env:MOTION  daily-motion.mp4" -Encoding ascii
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -193,4 +212,22 @@ jobs:
             dist/BloodCue-Stream-win-x64.zip
             dist/SHA256SUMS.txt
           retention-days: 1
+          if-no-files-found: error
+
+      # Separate from the main distribution. No probe, account or profile data.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        with:
+          name: stream-d3d12-windows-x64-${{ github.event.pull_request.head.sha }}
+          path: |
+            dist/BloodCue-Stream-win-x64.zip
+            dist/SHA256SUMS.txt
+            dist/daily-motion.mp4
+            bloodcue-core/tests/renderer.py
+            bloodcue-core/tests/daily.py
+            bloodcue-core/testdata/hd60.mp4
+            bloodcue-core/docs/NUCBOX.md
+            bloodcue-core/docs/BLOOD.md
+            bloodcue-core/docs/BUILD.md
+          retention-days: 7
           if-no-files-found: error
