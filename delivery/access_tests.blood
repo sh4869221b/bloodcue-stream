@@ -1,0 +1,87 @@
+namespace delivery
+
+priv fn access_traf(id:u64,time:u64,flags:u64,options:u64,version:u64,delta:u64) -> Vec<u8> {
+    let fields:Vec<u8>=[]
+    for value in [0x00020038u64,id,512,123,flags] {word(mut fields,value)}
+    let traf:Vec<u8>=[]
+    atom(mut traf,"tfhd",fields)
+    let decode:Vec<u8>=[]
+    word(mut decode,0x01000000)
+    decode.push_u64_be(time)
+    atom(mut traf,"tfdt",decode)
+    let run:Vec<u8>=[]
+    word(mut run,(version<<24)|options)
+    word(mut run,1)
+    if (options&1)!=0 {word(mut run,64)}
+    if (options&4)!=0 {word(mut run,0x02000000)}
+    if (options&0x100)!=0 {word(mut run,512)}
+    if (options&0x200)!=0 {word(mut run,123)}
+    if (options&0x400)!=0 {word(mut run,0x02000000)}
+    if (options&0x800)!=0 {word(mut run,delta)}
+    atom(mut traf,"trun",run)
+    move traf
+}
+
+priv fn access_pair(first:[u8],second:[u8]) -> Vec<u8> {
+    let movie:Vec<u8>=[]
+    let head:Vec<u8>=[]
+    atom(mut head,"mfhd",[0u8,0,0,0,0,0,0,1])
+    atom(mut head,"traf",first)
+    if second.len()>0 {atom(mut head,"traf",second)}
+    atom(mut movie,"moof",head)
+    atom(mut movie,"mdat",[1u8,2])
+    move movie
+}
+
+test "a tfra names real mapped moofs, selected tracks and 64-bit presentation times" {
+    let base=0x100000000u64+8192
+    let video=access_traf(9,0x100000000,0x01010000,0xe01,0,1024)
+    let audio=access_traf(3,48000,0x02000000,0x201,0,0)
+    let mux=access_pair(video,audio)
+    let picture=access_point(mux,base,9).get()?
+    let sound=access_point(mux,base,3).get()?
+    assert picture.time==0x100000400 && picture.offset==base && picture.traf==1
+    assert sound.time==48000 && sound.offset==base && sound.traf==2
+    assert access_point(mux,base,4) is .None && access_point(mux,std.u64.MAX,9) is .None
+    let halves=access_pair(video,[])
+    let pos=halves.len()
+    halves.push_bytes(access_pair(audio,[]))
+    let split=access_point(halves,base,3).get()?
+    assert split.offset==base+pos && split.traf==1
+    let v=AccessPoint {track:9,time:1024,offset:8192,traf:1}
+    let a=AccessPoint {track:3,time:0,offset:8192,traf:2}
+    let index=seek_index(v,a,picture,split).get()?
+    assert be(index,0)==index.len() && be(index,4)==be("mfra",0)
+    for i in 0..2u64 {
+        let off=8+i*62
+        let point=if i==0 {picture} else {split}
+        assert be(index,off)==62 && be(index,off+4)==be("tfra",0)
+        assert be(index,off+8)==0x01000000 && be(index,off+12)==point.track
+        assert be(index,off+16)==0 && be(index,off+20)==2
+        assert std.bytes.load_u64_be(index,off+43)==point.time
+        assert std.bytes.load_u64_be(index,off+51)==point.offset
+        assert index[off+59]==point.traf && index[off+60]==1 && index[off+61]==1
+    }
+    assert be(index,index.len()-12)==be("mfro",0) && be(index,index.len()-4)==index.len()
+    assert seek_index(v,a,sound,picture) is .None
+}
+
+test "missing, dependent, non-sync and truncated starts never become random access hints" {
+    for flags in [0u64,0x01000000,0x01010000,0x02010000,0x03000000] {
+        assert access_point(access_pair(access_traf(1,100,flags,1,0,0),[]),4096,1) is .None
+    }
+    for options in [0xf01u64,0xb05,0x800] {
+        let flags=if options==0x800 {0x02000000u64} else {0x01010000u64}
+        let traf=access_traf(1,150,flags,options,1,0xffffffce)
+        let valid=access_pair(traf,[])
+        assert access_point(valid,4096,1).get()?.time==100
+        for n in 0..traf.len() {
+            assert access_point(access_pair(traf[0..n],[]),4096,1) is .None
+        }
+    }
+    for traf in [access_traf(1,0,0x02000000,0x800,1,0xfffffff0),
+                 access_traf(1,std.u64.MAX,0x02000000,0x800,0,1),
+                 access_traf(1,0,0x02000000,0x404,0,0)] {
+        assert access_point(access_pair(traf,[]),4096,1) is .None
+    }
+}

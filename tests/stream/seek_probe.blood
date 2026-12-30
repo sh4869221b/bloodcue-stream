@@ -95,11 +95,6 @@ priv fn seek_point(mut app:App,gen:u64,second:u64) -> bool needs {Win,Callbacks,
     let rate:u64=app.p.t.speed
     let start=std.perf.now_ns()
     log("seekdiag=begin us=${start/1000} gen=$gen second=$second target=$target from=$from rate=$rate")
-    let mode=env("BLOODCUE_INDEX")
-    if mode!="old" && mode!="full" && gen!=7 {
-        if !trial_readers(mut app) {return false}
-        log("seekdiag=opened us=${std.perf.now_ns()/1000} gen=$gen")
-    }
     pointer_up(mut app)
     let ready=std.perf.now_ns()
     let video=app.p.v.pts
@@ -125,10 +120,11 @@ priv fn seek_trial(mut app:App) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     defer {let _=Win.shut(arrival)}
     if !wait_playing(mut app) || !advance_test(mut app,500) || !hls_source_test(app) ||
         app.p.t.length!=216*bloodcue.SECOND || app.p.a.master!=0 {return 116u8}
+    if env("BLOODCUE_COMPARE")=="plain" {app.p.views=SeekViews {}}
     let gen=0u64
     for second in [10u64,22,10,180,10,180,180,96,168] {
         gen+=1
-        if second==168 {
+        if second==168 && env("BLOODCUE_COMPARE")=="stall" {
             let arrived=Win.wait(arrival,600)==0
             log("seekdiag=stall us=${std.perf.now_ns()/1000} arrived=$arrived")
         }

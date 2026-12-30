@@ -1,0 +1,43 @@
+namespace player
+
+/// The two readers can have several earlier Range responses in flight.
+/// Keep each response tied to its own immutable pair of moof addresses.
+@derive(Copy)
+priv struct Landing {picture:delivery.AccessPoint,sound:delivery.AccessPoint}
+@derive(Copy)
+priv struct MovieView { at:u64=0, point:Option<Landing>=.None }
+
+priv fn point_of(m:delivery.Movie,w:Window,track:u64) -> Option<delivery.AccessPoint> {
+    if w.data.len()<=8 || w.index>=m.groups.len() {return .None}
+    // The last eight bytes describe the zero padding synthesized by pump_movie.
+    delivery.access_point(w.data[0..w.data.len()-8],m.prefix.len()+m.groups[w.index].offset,track)
+}
+
+priv fn movie_view(t:delivery.Routes,mut relay:MovieRelay,at:u64) -> MovieView
+    needs {Fragments,Win,Cng} fails {browse.Failure}
+{
+    if at==0 || relay.opening is .None {return MovieView {}}
+    if relay.latest.at==at {return relay.latest}
+    let .Some(pair)=delivery.seek_groups(relay.layout.groups,relay.layout.audio,at/10) else {return MovieView {}}
+    let view=MovieView {at}
+    let v=window_index(t,mut relay,pair.video)?
+    let track=if relay.layout.audio_id!=0 {1u64} else {relay.layout.video_id}
+    let picture=point_of(relay.layout,relay.cache[v],track)
+    if picture is .Some(pic) {
+        let a=window_index(t,mut relay,pair.audio)?
+        let sound=point_of(relay.layout,relay.cache[a],relay.layout.sound)
+        if sound is .Some(pcm) {view.point=.Some(Landing {picture:pic,sound:pcm})}
+    }
+    relay.latest=view
+    if relay.trace.enabled {
+        let indexed=view.point is .Some(_)
+        log("relaydiag=index target_us=${at/10} video_group=${pair.video} audio_group=${pair.audio} active=$indexed")
+    }
+    view
+}
+
+priv fn tail_index(relay:MovieRelay,view:MovieView) -> Vec<u8> {
+    let .Some(start)=relay.opening else {return []}
+    let .Some(point)=view.point else {return []}
+    delivery.seek_index(start.picture,start.sound,point.picture,point.sound) ?? []
+}

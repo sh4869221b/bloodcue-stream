@@ -81,8 +81,6 @@ def report(trace, label):
                 progress = select("progress")[0]
                 point.update(av_ms=(progress["audio"]-progress["video"])/10000,
                              underruns=progress["underruns"])
-        if select("opened"):
-            point["open_ms"]=(select("opened")[0]["us"]-start)/1000
         print(label, json.dumps(point, separators=(",", ":")), flush=True)
         results.append(point)
     return results, events
@@ -92,17 +90,9 @@ def trial(exe, folder, logs, speed, mode, variant):
     label = f"{mode}-{speed}x-{variant}"
     with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-") as root, origin(folder) as (port, requests):
         profile = Path(root)
-        table = bytearray()
-        for i in range(36):
-            part = (folder / f"v{i}.cmfv").read_bytes()
-            table.extend((len(part) - part.index(b"moof") + 4).to_bytes(8, "big"))
-            audio = (folder / f"a{i}.cmfa").read_bytes()
-            off = audio.index(b"tfdt") + 8
-            table.extend(audio[off:off+8])
-        (profile / "seek-layout.bin").write_bytes(table)
         daily.profile(profile, "Stream", renderer=mode)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
-        env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOODCUE_ENGINE="1", BLOODCUE_INDEX=variant,
+        env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOODCUE_ENGINE="1", BLOODCUE_COMPARE=variant,
                    BLOODCUE_HLS_RENDER="pcm", BLOODCUE_SEEK_PORT=str(port), BLOODCUE_TEST_DIR=root)
         proc = subprocess.run([exe, "--profile-dir", root, "--demo"], cwd=exe.parent, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=145,
@@ -111,7 +101,7 @@ def trial(exe, folder, logs, speed, mode, variant):
     rows = [daily.fields(s) for s in trace]
     kept = [s for s in trace if s.startswith(("seekdiag=", "relaydiag=", "engine=", "contract=",
                                              "renderer=", "pipeline=", "error=", "video=", "display=",
-                                             "event=seek ", "event=avc_seek ", "event=tick "))]
+                                             "event=seek ", "event=avc_seek ", "event=tick ", "event=stream_seek "))]
     (logs / f"{label}.log").write_text("\n".join(kept) + "\n", encoding="utf-8")
     (logs / f"{label}-origin.json").write_text(json.dumps(requests, indent=2) + "\n")
     for line in kept:
@@ -143,12 +133,13 @@ def main():
     args.logs.mkdir(parents=True)
     shutil.copyfile(ROOT / "bloodcue-core/testdata/sync.mp4", exe.parent / "sync.mp4")
     failures = []
-    for variant in ("old", "full", "bare", "sparse", "prior", "inner"):
+    for mode, speed, variant in [(m, n, v) for m in ("D3D11","D3D12Native") for n in (1,2)
+                                 for v in (("plain","indexed") if m == "D3D11" else ("indexed",))]:
         try:
-            trial(exe, folder, args.logs, 1, "D3D11", variant)
+            trial(exe, folder, args.logs, speed, mode, variant)
         except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
             print(exc, flush=True)
-            failures.append(variant)
+            failures.append(f"{mode}-{speed}-{variant}")
     if failures:
         raise RuntimeError("Failed trials " + ", ".join(failures))
 

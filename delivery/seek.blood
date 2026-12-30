@@ -28,7 +28,7 @@ priv fn seek_plan(video:[Part],audio:[Part]) -> Option<SeekPlan> {
             j+=1
         }
         if j-first>32 {return .None}
-        plan.groups.push(Group {video:part.index,protection:part.protection,first,end:j})
+        plan.groups.push(Group {video:part.index,protection:part.protection,first,end:j,start:part.start})
         if !last && sound_end>cut {continue}
         if cut<=base || cut-base>0xffffffff {return .None}
         plan.spans.push(SeekSpan {slots:i+1-from,duration:cut-base})
@@ -213,5 +213,55 @@ test "uneven HLS seek points retain the covering audio and video in both directi
         assert from == video.len() && start == length
         if at == length { assert hits == 0 && picture is .None && sound is .None }
         else { assert hits == 1 }
+    }
+}
+
+/// Locate the two candidate windows separately. The AAC sample covering
+/// a destination can be in a later slot or in an earlier long fragment.
+@derive(Copy)
+pub struct SeekGroups { video:u64, audio:u64 }
+
+pub fn seek_groups(groups:[Group],audio:[Part],us:u64) -> Option<SeekGroups> {
+    if groups.len()==0 || groups[0].start>us {return .None}
+    let lo=0u64
+    let hi=groups.len()
+    while hi-lo>1 {
+        let mid=lo+(hi-lo)/2
+        if groups[mid].start>us {hi=mid} else {lo=mid}
+    }
+    let video=lo
+    if audio.len()==0 {return .Some(SeekGroups {video,audio:video})}
+    lo=0
+    hi=groups.len()
+    while lo<hi {
+        let mid=lo+(hi-lo)/2
+        let end=groups[mid].end
+        if end>audio.len() {return .None}
+        if end<audio.len() && audio[end].start<=us {lo=mid+1} else {hi=mid}
+    }
+    if lo>=groups.len() || groups[lo].first>=groups[lo].end {return .None}
+    .Some(SeekGroups {video,audio:lo})
+}
+
+test "independent lookups straddle a staggered cut and retain a long covering audio fragment" {
+    let video:Vec<Part>=[]
+    for i in 0..6u64 {video.push(Part {index:i+1,start:i*2000000,duration:2000000})}
+    for duration in [2005333u64,1999000,8000000,300000,12000000] {
+        let start=0u64
+        let audio:Vec<Part>=[]
+        while start<12000000 {
+            let d=std.num.min(duration,12000000-start)
+            audio.push(Part {index:20+audio.len(),start,duration:d})
+            start+=d
+        }
+        let plan=seek_plan(video,audio).get()?
+        for part in audio {
+            for time in [part.start,part.start+part.duration-1] {
+                let pair=seek_groups(plan.groups,audio,time).get()?
+                let group=plan.groups[pair.audio]
+                assert pair.video==time/2000000 && group.first<=part.index-20 && part.index-20<group.end
+                assert seek_groups(plan.groups,[],time).get()?.audio==pair.video
+            }
+        }
     }
 }

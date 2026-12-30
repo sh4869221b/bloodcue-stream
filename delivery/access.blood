@@ -1,0 +1,115 @@
+namespace delivery
+
+/// Absolute positions in the already mapped movie, in the track clock.
+/// A hint is optional. Unknown sample dependencies keep the normal reader
+/// path, even when a playlist happens to have regular EXTINF intervals.
+@derive(Copy)
+pub struct AccessPoint {track:u64,time:u64,offset:u64,traf:u8}
+
+priv fn first_time(data:[u8],head:Box,decode:Box,run:Box) -> Option<u64> {
+    if head.end-head.start<16 || decode.end-decode.start<16 || run.end-run.start<16 ||
+       data[head.start+8]!=0 || data[decode.start+8]>1 || data[run.start+8]>1 {return .None}
+    let wide=data[decode.start+8]==1
+    if wide && decode.end-decode.start<20 {return .None}
+    let dts=read_time(data,decode.start+12,wide)
+    let options=be(data,head.start+8)
+    if (options&1)!=0 || (options&0x10000)!=0 {return .None}
+    let p=head.start+16
+    for bit in [2u64,8,16] {if (options&bit)!=0 {p+=4}}
+    let flags=0u64
+    if (options&32)!=0 {
+        if p+4>head.end {return .None}
+        flags=be(data,p)
+        p+=4
+    }
+    if p!=head.end {return .None}
+    let fields=be(data,run.start+8)&0xffffff
+    let count=be(data,run.start+12)
+    if count==0 || (fields&0x404)==0x404 {return .None}
+    p=run.start+16
+    if (fields&1)!=0 {p+=4}
+    if (fields&4)!=0 {
+        if p+4>run.end {return .None}
+        flags=be(data,p)
+        p+=4
+    }
+    let stride=0u64
+    for bit in [0x100u64,0x200,0x400,0x800] {if (fields&bit)!=0 {stride+=4}}
+    if p+stride*count!=run.end {return .None}
+    if (fields&0x100)!=0 {p+=4}
+    if (fields&0x200)!=0 {p+=4}
+    if (fields&0x400)!=0 {flags=be(data,p);p+=4}
+    // sample_depends_on == 2, with sample_is_non_sync_sample clear.
+    if (flags&0x03010000)!=0x02000000 {return .None}
+    if (fields&0x800)==0 {return .Some(dts)}
+    let delta=be(data,p)
+    if data[run.start+8]==1 && delta>=0x80000000 {
+        let back=0x100000000u64-delta
+        if back>dts {return .None}
+        return .Some(dts-back)
+    }
+    if dts>std.u64.MAX-delta {return .None}
+    .Some(dts+delta)
+}
+
+/// A tfra offset addresses the moof, not the HTTP slot, mdat or media
+/// segment. Use the first run of the first matching track fragment.
+pub fn access_point(data:[u8],base:u64,track:u64) -> Option<AccessPoint> {
+    if track==0 || base>std.u64.MAX-data.len() {return .None}
+    for item in boxes(data,0,data.len())? {
+        if item.kind!=be("moof",0) {continue}
+        let ordinal=0u64
+        for child in boxes(data,item.start+8,item.end)? {
+            if child.kind!=be("traf",0) {continue}
+            ordinal+=1
+            let records=boxes(data,child.start+8,child.end)?
+            let head=one(records,"tfhd")?
+            if head.end-head.start<16 {return .None}
+            if be(data,head.start+12)!=track {continue}
+            if ordinal>255 {return .None}
+            let decode=one(records,"tfdt")?
+            for run in records {
+                if run.kind==be("trun",0) {
+                    let time=first_time(data,head,decode,run)?
+                    return .Some(AccessPoint {track,time,offset:base+item.start,traf:ordinal.to_u8()})
+                }
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+/// A version-one tfra is needed for files or track clocks beyond 32 bits.
+/// With zero length-size fields all three one-based ordinals occupy a byte.
+priv fn track_index(mut out:Vec<u8>,start:AccessPoint,point:AccessPoint) -> bool {
+    if start.track!=point.track || point.track==0 || point.track>0xffffffff ||
+       point.traf==0 || start.traf==0 {return false}
+    let n=if point.offset==start.offset {1u64} else {2u64}
+    if n==2 && (point.offset<start.offset || point.time<=start.time) {return false}
+    word(mut out,24+19*n)
+    out.push_bytes("tfra")
+    for value in [0x01000000u64,point.track,0,n] {word(mut out,value)}
+    for entry in [start,point] {
+        out.push_u64_be(entry.time)
+        out.push_u64_be(entry.offset)
+        out.push_bytes([entry.traf,1,1])
+        if n==1 {break}
+    }
+    true
+}
+
+pub fn seek_index(video:AccessPoint,audio:AccessPoint,picture:AccessPoint,sound:AccessPoint) -> Option<Vec<u8>> {
+    let out:Vec<u8>=[]
+    word(mut out,0)
+    out.push_bytes("mfra")
+    if video.track==audio.track || !track_index(mut out,video,picture) ||
+        !track_index(mut out,audio,sound) {return .None}
+    let size=out.len()+16
+    put(mut out,0,size)
+    word(mut out,16)
+    out.push_bytes("mfro")
+    word(mut out,0)
+    word(mut out,size)
+    .Some(move out)
+}

@@ -76,6 +76,14 @@ test "HTTP reads require exact route, authority, method and a single bounded ran
     assert authorize(t,"HEAD ${t.prefix}index.m3u8 HTTP/1.1\r\n${host}Range: bytes=0-\r\n\r\n").get()?.range==""
     let movie=authorize(t,"HEAD ${target(t,0)} HTTP/1.1\r\n${host}Range: bytes=0-\r\n\r\n").get()?
     assert movie.movie && movie.head && movie.range=="bytes=0-"
+    let seek=authorize(t,"GET ${target(t,0)}?at=1800000000 HTTP/1.1\r\n${host}Range: bytes=-16\r\n\r\n").get()?
+    assert seek.movie && seek.at==1800000000 && seek.range=="bytes=-16"
+    for invalid in ["0","01","-10","864000000001","1?at=2","2&x","1/2","","2#"] {
+        assert authorize(t,"GET ${target(t,0)}?at=$invalid HTTP/1.1\r\n$host\r\n") is .None
+    }
+    for route in [path.clone(),"${t.prefix}index.m3u8","/wrong/0.m3u8"] {
+        assert authorize(t,"GET $route?at=10 HTTP/1.1\r\n$host\r\n") is .None
+    }
     for bad in ["POST $path HTTP/1.1\r\n$host\r\n","GET $path?x HTTP/1.1\r\n$host\r\n",
         "GET /$TEST_KEY/1.ts HTTP/1.1\r\n$host\r\n","GET $path HTTP/1.1\r\nHost: invalid\r\n\r\n",
         "GET /$TEST_KEY/2.m4s HTTP/1.1\r\n$host\r\n","$req$host\r\n","${req}Range: bytes=2-1\r\n\r\n",

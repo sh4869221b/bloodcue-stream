@@ -5,10 +5,11 @@ namespace player
 /// on the same private endpoint. No path, cache entry or disk file is made.
 priv struct Window { index:u64,data:Vec<u8> }
 @derive(Copy)
-priv struct Transfer { peer:u64,position:u64,end:u64,start:u64=0,status:u32=200,serial:u64=0 }
+priv struct Transfer { peer:u64,position:u64,end:u64,start:u64=0,status:u32=200,serial:u64=0,view:MovieView=MovieView {} }
 priv struct MovieRelay {
     observe:bool=false
-    trailer:Vec<u8>=[]
+    opening:Option<Landing>=.None
+    latest:MovieView=MovieView {}
     serial:u64=0
     trace:RelayTrace=RelayTrace {}
     blocked:Option<browse.Failure>=.None
@@ -157,6 +158,7 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
     needs {Win,StreamNet,Fragments,Cng} fails {browse.Failure}
 {
     if relay.layout.size==0 {
+        if q.at!=0 {fail .Invalid}
         // Resolve and retain group zero before publishing any byte ranges.
         // A failure leaves no partially initialized layout for the next GET.
         errdefer {close_keys(mut relay.keys)}
@@ -164,7 +166,10 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
         let layout=load_movie(mut t,mut relay.keys,mut relay.trace)?
         let clocks:Vec<delivery.TrackClock>=[]
         let first=load_window(t,mut layout,0,mut clocks,mut relay.keys,mut relay.trace)?
-        if relay.observe {relay.trailer=trial_index(mut layout)}
+        let track=if layout.audio_id!=0 {1u64} else {layout.video_id}
+        if point_of(layout,first,track) is .Some(picture) && point_of(layout,first,layout.sound) is .Some(sound) {
+            relay.opening=.Some(Landing {picture,sound})
+        }
         relay.clocks=move clocks
         relay.cache.push(move first)
         relay.layout=move layout
@@ -180,6 +185,8 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
     let pos=0u64
     while pos<relay.clients.len() && relay.clients[pos].peer!=BAD_HANDLE {pos+=1}
     if pos>=16 && !q.head {fail .Busy}
+    if q.at>relay.layout.duration*10+bloodcue.SECOND {fail .Invalid}
+    let view=if q.head {MovieView {}} else {movie_view(t,mut relay,q.at)?}
     let status=if q.range=="" {"200 OK"} else {"206 Partial Content"}
     let slice=if q.range=="" {""} else {"Content-Range: bytes ${span.start}-${span.end-1}/$size\r\n"}
     let headers="HTTP/1.1 $status\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\n${slice}Content-Length: ${span.end-span.start}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
@@ -191,9 +198,9 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
     }
     if !sent || q.head {return false}
     if relay.observe {
-        log("seekdiag=range us=${std.perf.now_ns()/1000} id=${relay.serial} start=${span.start} end=${span.end} size=$size")
+        log("seekdiag=range us=${std.perf.now_ns()/1000} id=${relay.serial} start=${span.start} end=${span.end} size=$size view=${view.at}")
     }
-    let client=Transfer {peer:conn,position:span.start,end:span.end,start:span.start,status:code,serial:relay.serial}
+    let client=Transfer {peer:conn,position:span.start,end:span.end,start:span.start,status:code,serial:relay.serial,view}
     if pos==relay.clients.len() {relay.clients.push(client)} else {relay.clients[pos]=client}
     true
 }
@@ -218,9 +225,12 @@ priv fn pump_movie(t:delivery.Routes,mut relay:MovieRelay,client:Transfer,cancel
     let tail=relay.layout.size-delivery.TRAILER
     let count=n
     if pos>=tail {
-        if relay.trailer.len()!=0 {return piece(peer,relay.trailer,pos-tail,n,cancel)}
+        let index=tail_index(relay,client.view)
+        let begin=relay.layout.size-index.len()
+        if pos>=begin {return piece(peer,index,pos-begin,n,cancel)}
+        count=std.num.min(n,begin-pos)
         if pos-tail<8 {
-            let data=delivery.free_box(delivery.TRAILER) ?? fail .Invalid
+            let data=delivery.free_box(begin-tail) ?? fail .Invalid
             return piece(peer,data,pos-tail,n,cancel)
         }
     } else {
