@@ -24,6 +24,7 @@ jobs:
       probe: ${{ steps.player.outputs.probe }}
       core: ${{ steps.player.outputs.core }}
       motion: ${{ steps.motion.outputs.sha256 }}
+      relay_reference: ${{ steps.relay.outputs.sha256 }}
       reference: ${{ steps.baseline.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -92,6 +93,24 @@ jobs:
           cp before/rebuild-*/BloodCueStreamProbe.exe dist/ReferenceProbe.exe
           echo "sha256=$(sha256sum dist/ReferenceProbe.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           python3 tests/hls_probe.py --generate dist/daily-hls --hd dist/daily-motion.mp4
+      - name: Check out the stable v0.1.9 relay for an opt-in synthetic comparison
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[relay-diagnostics]')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: f70205733c6b6567e41ad926a206713d0d5851f4
+          path: stable-relay
+          persist-credentials: false
+          submodules: true
+      - name: Build the stable relay probe, burst and long-clock fixtures
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[relay-diagnostics]')
+        id: relay
+        run: |
+          test "$(git -C stable-relay rev-parse HEAD:bloodcue-core)" = befef994bc160a3e8c0f43e5fb63c2d083abc12d
+          (cd stable-relay && ./build.sh --probe)
+          cp stable-relay/rebuild-*/BloodCueStreamProbe.exe dist/StableRelayProbe.exe
+          echo "sha256=$(sha256sum dist/StableRelayProbe.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          python3 tests/relay_diagnostics.py dist/relay-fixtures
+          python3 tests/relay_duration.py dist/relay-fixtures/long
       - name: Pass the exact synthetic test inputs to Windows
         id: store
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -103,6 +122,8 @@ jobs:
             dist/daily-motion.mp4
             dist/mock-hls/
             dist/ReferenceProbe.exe
+            dist/StableRelayProbe.exe
+            dist/relay-fixtures/
             dist/daily-hls/identity/
           if-no-files-found: error
           retention-days: 1
@@ -139,6 +160,30 @@ jobs:
         env:
           SHA256: ${{ needs.build.outputs.archive }}
         run: ./bloodcue-core/tests/windows-smoke.ps1 -Sha256 $env:SHA256 -Stream
+      - name: Reproduce both reader failures and verify 1080p startup and long seeks
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[relay-diagnostics]')
+        shell: pwsh
+        env:
+          SHA256: ${{ needs.build.outputs.archive }}
+          PROBE: ${{ needs.build.outputs.probe }}
+          STABLE: ${{ needs.build.outputs.relay_reference }}
+        run: |
+          foreach ($pair in @(@('BloodCueStreamProbe.exe', $env:PROBE), @('StableRelayProbe.exe', $env:STABLE))) {
+            if ($pair[1] -cnotmatch '^[a-f0-9]{64}$' -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$($pair[0])").Hash -ne $pair[1]) {
+              throw 'Unexpected relay test executable'
+            }
+          }
+          python tests/relay_diagnostics.py dist/relay-fixtures --exe dist/BloodCueStreamProbe.exe --baseline dist/StableRelayProbe.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic startup comparison failed' }
+          python tests/relay_duration.py dist/relay-fixtures/long --exe dist/BloodCueStreamProbe.exe --baseline dist/StableRelayProbe.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic movie duration comparison failed' }
+          $file = 'BloodCue-Stream-win-x64.zip'
+          if ($env:SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$file").Hash -ne $env:SHA256) {
+            throw 'Unexpected diagnostic archive'
+          }
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), "$env:SHA256  $file`n", [Text.Encoding]::ASCII)
       - name: Run the common UI, authentication and source contracts
         shell: pwsh
         env:
@@ -173,6 +218,16 @@ jobs:
           python bloodcue-core/tests/daily.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
           --software --seek --motion dist/daily-motion.mp4 $env:MOTION
           --probes dist/ReferenceProbe.exe $env:OLD dist/BloodCueStreamProbe.exe $env:NEW
+      - name: Retain the tested diagnostic build without fixture routes or test media
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[relay-diagnostics]')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stream-diagnostics-${{ github.event.pull_request.head.sha }}
+          path: |
+            dist/BloodCue-Stream-win-x64.zip
+            dist/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error
       - name: Retain only the Windows-tested distribution for the main commit
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh

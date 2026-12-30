@@ -229,3 +229,85 @@ test "mixed timescales preserve edited track offsets when fragments are revisite
         }
     }
 }
+
+test "a short VBR opening can grow before publication without moving a seek time" {
+    // A single reference covers the first two video chunks. Preserve the
+    // duration, SAP flags, and all reference entries after the first one.
+    let m=Movie {first_reference:8,max_slot:1048576,size:3047424}
+    m.prefix=Vec.filled<u8>(32,0)
+    put(mut m.prefix,8,1835008)
+    put(mut m.prefix,12,2233333)
+    put(mut m.prefix,16,0x80000000)
+    put(mut m.prefix,20,1048576)
+    for i in 0..3u64 {
+        m.groups.push(Group {video:i+1,first:0,end:0,
+            offset:if i==0 {0u64} else {786432+(i-1)*1048576},
+            size:if i==0 {786432u64} else {1048576u64}})
+    }
+    let old=m.prefix.clone()
+    assert fit_opening(mut m,786432-8) && m.prefix==old
+    assert fit_opening(mut m,889586)
+    assert m.groups[0].size==917504 && m.max_slot==1048576
+    assert m.groups[1].offset==917504 && m.groups[2].offset==1966080
+    assert be(m.prefix,8)==1966080 && m.prefix[12..32].eq(old[12..32])
+    assert m.size==3178496 && group_index(m.groups,917503)==.Some(0)
+    assert group_index(m.groups,917504)==.Some(1) && group_index(m.groups,1966080)==.Some(2)
+    assert fit_opening(mut m,889586) && m.size==3178496
+    assert !fit_opening(mut m,SLOT_LIMIT-7) && m.size==3178496
+    put(mut m.prefix,8,0x7fffffff)
+    assert !fit_opening(mut m,917504) && m.groups[1].offset==917504
+    assert m.size==3178496 && be(m.prefix,8)==0x7fffffff
+    put(mut m.prefix,8,1966080)
+    assert fit_opening(mut m,SLOT_LIMIT-8) && m.max_slot==SLOT_LIMIT
+}
+
+test "initialization diagnostics keep unusable headers distinct from playlist errors" {
+    let video=Rendition {}
+    assert (try prepare_movie(video,Rendition {},[],[],8000000)) is .Err(.Input)
+    video.duration=2000000
+    video.parts.push(Part {index:1,start:0,duration:video.duration})
+    assert (try prepare_movie(video,Rendition {},[],[],8000000)) is .Err(.VideoInit)
+    assert movie(video,Rendition {},[],[],8000000) is .None
+}
+
+test "movie durations use one nearest-tick rounding at every supported scale" {
+    assert movie_ticks(499,1000)==0 && movie_ticks(500,1000)==1
+    assert movie_ticks(1234567,90000)==111111
+    assert movie_ticks(432000000,10000000)==4320000000
+    assert movie_ticks(4294967294,1000000)==0xfffffffe
+    assert movie_ticks(4294967295,1000000)==0xffffffff
+    assert movie_ticks(4294967296,1000000)==0x100000000
+    assert movie_ticks(86400000000,1000000000)==86400000000000
+}
+
+test "a wide mvhd and mehd retain the scale, dates, flags and complete transformation matrix" {
+    let original=Vec.filled<u8>(108,0)
+    put(mut original,0,108)
+    put(mut original,4,be("mvhd",0))
+    put(mut original,8,0x00123456)
+    put(mut original,12,0xf0234567)
+    put(mut original,16,0x92345678)
+    put(mut original,20,10000000)
+    for i in 28..108u64 {original[i]=i.to_u8()}
+    put(mut original,104,3)
+    let small=original.clone()
+    let narrow=write_movie_duration(mut small,0xfffffffe)
+    assert small.len()==108 && small[8]==0 && be(small,24)==0xfffffffe
+    assert narrow.len()==8 && be(narrow,0)==0 && be(narrow,4)==0xfffffffe
+    for ticks in [0xffffffffu64,0x100000000,4320000000,86400000000000] {
+        let header=original.clone()
+        let mehd=write_movie_duration(mut header,ticks)
+        assert header.len()==120 && be(header,0)==120 && be(header,4)==be("mvhd",0)
+        assert be(header,8)==0x01123456
+        assert std.bytes.load_u64_be(header,12)==0xf0234567
+        assert std.bytes.load_u64_be(header,20)==0x92345678
+        assert be(header,28)==10000000 && std.bytes.load_u64_be(header,32)==ticks
+        assert header[40..120].eq(original[28..108]) && be(header,116)==3
+        assert mehd.len()==12 && be(mehd,0)==0x01000000 && std.bytes.load_u64_be(mehd,4)==ticks
+        header.put_u64_be(12,0x100000001)
+        let preserved=header.clone()
+        let shorter=write_movie_duration(mut header,1234)
+        assert header[0..32].eq(preserved[0..32]) && header[40..120].eq(preserved[40..120])
+        assert std.bytes.load_u64_be(header,32)==1234 && be(shorter,4)==1234
+    }
+}

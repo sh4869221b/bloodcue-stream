@@ -44,7 +44,8 @@ priv fn fixture_name(path:str) -> Option<str> {
     for i in 0..8 {
         if path=="/fixture/k$i.key" {return .Some("k$i.key")}
     }
-    for i in 0..9 {
+    // Up to 72 six-second cuts plus the AAC encoder's final packet.
+    for i in 0..73 {
         for name in ["a$i.cmfa","v$i.cmfv"] {
             if path=="/fixture/$name" {return .Some(name.clone())}
         }
@@ -72,6 +73,13 @@ priv layer Fragments.Fixture(directory:str): Fragments needs {Win} {
     fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
         let .Some(name)=fixture_name(resource.path) else {fail .Invalid}
         if resource.key_only!=name.ends_with(".key") || (resource.key_only && range!="") {fail .Invalid}
+        if name=="index.m3u8" {
+            match env("BLOODCUE_FIXTURE_STATUS") {
+                "403"=>fail failed_fragment(resource,.Status(403))
+                "429"=>fail failed_fragment(resource,.Status(429))
+                _=>{}
+            }
+        }
         delay_fragment(name)
         let data=read_bytes(join_path(directory,name),4194304,.Local) ?? fail .Invalid
         fixture_range(data,range)?
