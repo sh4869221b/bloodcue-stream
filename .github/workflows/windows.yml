@@ -26,6 +26,7 @@ jobs:
       motion: ${{ steps.motion.outputs.sha256 }}
       relay_reference: ${{ steps.relay.outputs.sha256 }}
       reference: ${{ steps.baseline.outputs.sha256 }}
+      hls: ${{ steps.rendition.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -50,12 +51,25 @@ jobs:
       - name: Test, cross-build and inspect the Windows ZIP
         id: player
         run: bloodcue-core/tools/ci-player.sh
-      - name: Generate one moving 1080p60 input for both versions
+      - name: Generate and verify one moving 1080p60 input for the comparison
         id: motion
-        if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
+        env:
+          EXPERIMENT: ${{ github.head_ref == 'experiment/d3d12-present' }}
+        if: github.event_name == 'pull_request' && (github.head_ref == 'experiment/d3d12-present' || contains(github.event.pull_request.body, '[daily-performance]'))
         run: |
-          python3 bloodcue-core/tests/perf/motion.py dist/daily-motion.mp4
+          args=()
+          if [[ "$EXPERIMENT" == 'true' ]]; then args+=(--fixed); fi
+          python3 bloodcue-core/tests/perf/motion.py dist/daily-motion.mp4 "${args[@]}"
           echo "sha256=$(sha256sum dist/daily-motion.mp4 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Check AVC profiles, framing, reference pictures and B-frame order in Blood
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        run: python3 bloodcue-core/tests/perf/avc.py dist/daily-motion.mp4 --unsupported dist/nonflat.mp4
+      - name: Remux the same GOPs as the Local trial and verify every packet
+        id: rendition
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        run: |
+          python3 tests/hls_render.py --generate
+          echo "sha256=$(sha256sum dist/render-hls/manifest.json | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Check out the matching v0.1.10 HLS and rendering probe with its Core
         if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -110,7 +124,9 @@ jobs:
             dist/BloodCue-Stream-win-x64.zip
             dist/BloodCueStreamProbe.exe
             dist/daily-motion.mp4
+            dist/nonflat.mp4
             dist/mock-hls/
+            dist/render-hls/
             dist/ReferenceProbe.exe
             dist/StableRelayProbe.exe
             dist/relay-fixtures/
@@ -178,7 +194,18 @@ jobs:
         shell: pwsh
         env:
           PROBE: ${{ needs.build.outputs.probe }}
-        run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE
+        run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE -SaveRendererFrames
+      - name: Verify H.264 order, seeks, PCM and both renderer requests through Stream's synthetic HLS relay
+        if: >-
+          !cancelled() && github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          PROBE: ${{ needs.build.outputs.probe }}
+          MOTION: ${{ needs.build.outputs.motion }}
+          MANIFEST: ${{ needs.build.outputs.hls }}
+        run: >-
+          python tests/hls_render.py --probe-sha $env:PROBE --motion-sha $env:MOTION
+          --manifest-sha $env:MANIFEST --synthetic-pcm --runs 1 --logs dist/hls-trial
       - name: Verify identity HLS with loopback-only fixtures and native Media Foundation
         shell: pwsh
         run: |
@@ -218,11 +245,73 @@ jobs:
             dist/SHA256SUMS.txt
           retention-days: 7
           if-no-files-found: error
-      - name: Retain only the Windows-tested distribution for the main commit
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Check HD playback, pitch and seeks against an independent synthetic PCM clock
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          PROBE: ${{ needs.build.outputs.probe }}
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: python bloodcue-core/tests/renderer_pcm.py Stream $env:PROBE $env:MOTION
+      - name: Repeat settings move and resize with the D3D11 default and a 1x to 2x audio transition
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          PROBE: ${{ needs.build.outputs.probe }}
+        run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE -ResizeTrials 3
+      - name: Exercise D3D11 at 1x and 2x with moving 1080p60 and CPU video
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
         shell: pwsh
         env:
           SHA256: ${{ needs.build.outputs.archive }}
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: >-
+          python bloodcue-core/tests/renderer.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
+          --software --motion dist/daily-motion.mp4 $env:MOTION
+
+      - name: Check native D3D12 Video selection or explicit unsupported-adapter recovery in the packaged player
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          SHA256: ${{ needs.build.outputs.archive }}
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: >-
+          python bloodcue-core/tests/renderer.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
+          --check-native --motion dist/daily-motion.mp4 $env:MOTION
+      - name: Check the MP4 edit, seek boundaries and sequential NV12 reference without a graphics device
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          PROBE: ${{ needs.build.outputs.probe }}
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: >-
+          ./bloodcue-core/tests/native-video.ps1 -Product Stream -ProbeSha256 $env:PROBE
+          -MotionSha256 $env:MOTION -OutputDirectory dist/timeline -TimelineOnly
+      - name: Validate the first D3D12 fence, both empty screens and bounded atlas and photo reads
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          PROBE: ${{ needs.build.outputs.probe }}
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: >-
+          ./bloodcue-core/tests/native-video.ps1 -Product Stream -ProbeSha256 $env:PROBE
+          -MotionSha256 $env:MOTION -OutputDirectory dist/startup -StartupOnly -CheckAvailability -DebugLayer
+      - name: Launch the optional native pixel probe with a fresh profile and pinned synthetic inputs
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          PROBE: ${{ needs.build.outputs.probe }}
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: >-
+          ./bloodcue-core/tests/native-video.ps1 -Product Stream -ProbeSha256 $env:PROBE
+          -MotionSha256 $env:MOTION -OutputDirectory dist/diagnostics -CheckAvailability
+      - name: Verify the Windows-tested distribution and write its checksum
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+          (github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present')
+        shell: pwsh
+        env:
+          SHA256: ${{ needs.build.outputs.archive }}
+          MOTION: ${{ needs.build.outputs.motion }}
         run: |
           $file = 'BloodCue-Stream-win-x64.zip'
           if ($env:SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
@@ -230,6 +319,13 @@ jobs:
             throw 'The Windows-tested archive differs from the Linux build.'
           }
           [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), "$env:SHA256  $file`n", [Text.Encoding]::ASCII)
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            if ($env:MOTION -cnotmatch '^[a-f0-9]{64}$' -or
+                (Get-FileHash -Algorithm SHA256 -LiteralPath dist/daily-motion.mp4).Hash -ne $env:MOTION) {
+              throw 'The moving fixture differs from the Linux build.'
+            }
+            Add-Content -LiteralPath dist/SHA256SUMS.txt -Value "$env:MOTION  daily-motion.mp4" -Encoding ascii
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
@@ -238,4 +334,44 @@ jobs:
             dist/BloodCue-Stream-win-x64.zip
             dist/SHA256SUMS.txt
           retention-days: 1
+          if-no-files-found: error
+
+      # Separate from the main distribution. No probe, account or profile data.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        with:
+          name: stream-d3d12-windows-x64-${{ github.event.pull_request.head.sha }}
+          path: |
+            dist/BloodCue-Stream-win-x64.zip
+            dist/SHA256SUMS.txt
+            dist/daily-motion.mp4
+            dist/frames/renderer-100.png
+            dist/frames/renderer-150.png
+            dist/frames/native-100.png
+            dist/frames/native-150.png
+            bloodcue-core/tests/renderer.py
+            bloodcue-core/tests/daily.py
+            bloodcue-core/testdata/hd60.mp4
+            bloodcue-core/docs/NUCBOX.md
+            bloodcue-core/docs/BLOOD.md
+            bloodcue-core/docs/BUILD.md
+          retention-days: 7
+          if-no-files-found: error
+
+      # Hardware-only diagnostics are never included in the player ZIP.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        with:
+          name: stream-native-video-probe-${{ github.event.pull_request.head.sha }}
+          path: |
+            dist/BloodCueStreamProbe.exe
+            dist/daily-motion.mp4
+            dist/render-hls/
+            tests/hls_render.py
+            bloodcue-core/tests/daily.py
+            bloodcue-core/tests/renderer.py
+            bloodcue-core/tests/native-video.ps1
+            bloodcue-core/tests/save-synthetic-frames.ps1
+            bloodcue-core/tests/login-storage.ps1
+          retention-days: 7
           if-no-files-found: error
