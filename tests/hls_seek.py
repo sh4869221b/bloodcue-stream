@@ -50,8 +50,13 @@ def report(trace, label):
     begins = [r for r in events if r["seekdiag"] == "begin"]
     parts = {r["us"]: r["part"] for r in events if r["seekdiag"] == "fetch"}
     bodies = {r["start"]: r for r in events if r["seekdiag"] == "body"}
-    listeners = {r["id"]: r["us"] for r in events if r["seekdiag"] == "listen"}
+    listeners = {}
+    for r in events:
+        if r["seekdiag"] == "listen":
+            # A view change can re-poll the listener before the accept.
+            listeners.setdefault(r["id"], r["us"])
     costs = iter(daily.fields(s) for s in trace if s.startswith("event=stream_seek "))
+    phases = iter(daily.fields(s) for s in trace if s.startswith("event=stream_prime "))
     owners = {}
     owner = {}
     for r in events:
@@ -108,10 +113,13 @@ def report(trace, label):
             finished = [r["us"] for r in select("body") if r["us"] <= ready["us"]]
             cost = next(costs, None)
             if cost:
-                if int(cost["target"]) != begin["target"] or cost["ready"] != "true":
+                phase = next(phases, {})
+                if (int(cost["target"]) != begin["target"] or cost["ready"] != "true"
+                        or phase.get("target") != cost["target"]):
                     raise ValueError("Mismatched reader timing")
                 point.update(indexed=cost["indexed"] == "true", position_ms=int(cost["position_us"])/1000,
-                             prime_ms=int(cost["prime_us"])/1000)
+                             prime_ms=int(cost["prime_us"])/1000, audio_prime_ms=int(phase["audio_us"])/1000,
+                             picture_prime_ms=int(phase["picture_us"])/1000, uploads=int(phase["uploads"]))
             point.update(target_ms=begin["target"]/10000, video_ms=ready["video"]/10000,
                          marker=ready["marker"], first_hz=ready.get("hz"), hz=shown["hz"],
                          decoded=ready["decoded"], after_body_ms=(ready["us"]-max(finished,default=start))/1000,
@@ -134,6 +142,10 @@ def report(trace, label):
 
 def check_landings(results, events, speed, pipeline, variant):
     """Check the actual rounded slider target and the samples that were presented."""
+    ends = [e for e in events if e["seekdiag"] == "continued"]
+    if len(ends) != 1 or ends[0]["gen"] != len(results)-1:
+        raise ValueError("Missing a final playback observation")
+    later = ends[0]
     for r in results[1:]:
         gen = r["gen"]
         grouped = {e["seekdiag"]: e for e in events if e.get("gen") == gen}
@@ -161,7 +173,6 @@ def check_landings(results, events, speed, pipeline, variant):
                 or abs(r["av_ms"]) > 100 or progress["queued"] == 0 or progress["underruns"]):
             raise ValueError(f"Generation {gen} has stale PCM, a stopped reader, or A/V drift")
         if gen == len(results) - 1:
-            later = grouped["continued"]
             if (later["us"] <= progress["us"] or later["video"] <= progress["video"]
                     or later["audio"] <= progress["audio"] or later["underruns"] or later["queued"] == 0
                     or abs(r["continued_av_ms"]) > 100 or abs(later["hz"]-hz) > 15
@@ -210,6 +221,7 @@ def trial(exe, folder, logs, speed, mode, variant):
     kept = [s for s in trace if s.startswith(("seekdiag=", "relaydiag=", "engine=", "contract=",
                                              "renderer=", "pipeline=", "error=", "video=", "display=",
                                              "event=seek ", "event=avc_seek ", "event=tick ", "event=stream_seek ",
+                                             "event=stream_prime ",
                                              "cost=decoder "))]
     (logs / f"{label}.log").write_text("\n".join(kept) + "\n", encoding="utf-8")
     (logs / f"{label}-origin.json").write_text(json.dumps(requests, indent=2) + "\n")
