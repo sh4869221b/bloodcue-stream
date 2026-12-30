@@ -4,6 +4,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,25 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bloodcue-core/tests"))
 import daily
 import renderer
+
+
+def check_reads(events, requests):
+    """Charge only bytes returned by WinHTTP, even after an interrupted response."""
+    started = {r["us"]: r["part"] for r in events if r["seekdiag"] == "fetch"}
+    finished = {r["start"]: r for r in events if r["seekdiag"] == "body"}
+    reads = Counter()
+    for r in events:
+        if r["seekdiag"] == "read":
+            if r["start"] not in finished or not r["start"] <= r["us"] <= finished[r["start"]]["us"]:
+                raise ValueError("Read outside response")
+            reads[r["start"]] += r["bytes"]
+    if not started or started.keys() != finished.keys() or list(started.values()) != [r["name"] for r in requests]:
+        raise ValueError("Origin and WinHTTP requests differ")
+    for (stamp, name), request in zip(started.items(), requests):
+        body = finished[stamp]
+        if (name != body["part"] or reads[stamp] != body["bytes"] or reads[stamp] > request["size"]
+                or (body["complete"] == "true" and reads[stamp] != request["size"])):
+            raise ValueError("Inconsistent body byte count")
 
 
 def report(trace, label):
@@ -63,16 +83,24 @@ def report(trace, label):
                              underruns=progress["underruns"])
         print(label, json.dumps(point, separators=(",", ":")), flush=True)
         results.append(point)
-    return results
+    return results, events
 
 
-def trial(exe, folder, logs, speed, mode):
-    label = f"{mode}-{speed}x"
+def trial(exe, folder, logs, speed, mode, variant):
+    label = f"{mode}-{speed}x-{variant}"
     with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-") as root, origin(folder) as (port, requests):
         profile = Path(root)
+        table = bytearray()
+        for i in range(36):
+            part = (folder / f"v{i}.cmfv").read_bytes()
+            table.extend((len(part) - part.index(b"moof") + 4).to_bytes(8, "big"))
+            audio = (folder / f"a{i}.cmfa").read_bytes()
+            off = audio.index(b"tfdt") + 8
+            table.extend(audio[off:off+8])
+        (profile / "seek-layout.bin").write_bytes(table)
         daily.profile(profile, "Stream", renderer=mode)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
-        env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOODCUE_ENGINE="1",
+        env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOODCUE_ENGINE="1", BLOODCUE_INDEX=variant,
                    BLOODCUE_HLS_RENDER="pcm", BLOODCUE_SEEK_PORT=str(port), BLOODCUE_TEST_DIR=root)
         proc = subprocess.run([exe, "--profile-dir", root, "--demo"], cwd=exe.parent, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=145,
@@ -87,10 +115,11 @@ def trial(exe, folder, logs, speed, mode):
     for line in kept:
         if line.startswith(("error=", "renderer=", "pipeline=", "seekdiag=stall", "relaydiag=error")):
             print(label, line, flush=True)
-    results = report(kept, label)
+    results, events = report(kept, label)
     (logs / f"{label}.json").write_text(json.dumps(results, indent=2) + "\n")
     if proc.returncode or "contract=hls-seek" not in trace or len(results) != 10:
         raise RuntimeError(f"Seek trial {label} exited with {proc.returncode}")
+    check_reads(events, requests)
     renderer.pipeline_details(rows, mode, check_native=True)
     if not any(r.get("engine") == "synthetic-pcm-clock" for r in rows):
         raise RuntimeError("Missing the independent audio clock")
@@ -112,13 +141,12 @@ def main():
     args.logs.mkdir(parents=True)
     shutil.copyfile(ROOT / "bloodcue-core/testdata/sync.mp4", exe.parent / "sync.mp4")
     failures = []
-    for speed in (1, 2):
-        for mode in renderer.trial_order(0, speed):
-            try:
-                trial(exe, folder, args.logs, speed, mode)
-            except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
-                print(exc, flush=True)
-                failures.append(f"{mode} {speed}x")
+    for variant in ("old", "video", "both", "sap", "dash", "all"):
+        try:
+            trial(exe, folder, args.logs, 1, "D3D11", variant)
+        except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+            print(exc, flush=True)
+            failures.append(variant)
     if failures:
         raise RuntimeError("Failed trials " + ", ".join(failures))
 

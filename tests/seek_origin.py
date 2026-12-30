@@ -1,4 +1,5 @@
 """Generate a marked split VOD and serve it only on an ephemeral loopback port."""
+from array import array
 from contextlib import contextmanager
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +17,32 @@ CUT = 6
 
 def digest(path):
     return sha256(path.read_bytes()).hexdigest()
+
+
+def verify_markers(folder, video, audio):
+    """Decode the generated inputs independently of the Windows pipeline."""
+    def decode(k, count, options, fmt):
+        names = [f"{k}-init.cmf{k}"] + [f"{k}{i}.cmf{k}" for i in range(count)]
+        data = b"".join((folder / name).read_bytes() for name in names)
+        return subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", *options,
+                                        "-i", "pipe:0", *fmt, "pipe:1"], input=data)
+
+    frames = decode("v", len(video), ["-skip_frame", "nokey"],
+                    ["-vf", "crop=384:64:0:0,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo"])
+    size = 384 * 64
+    if len(frames) != size * 3 * len(video):
+        raise ValueError("Expected three intra pictures per video cut")
+    for i in range(3 * len(video)):
+        marker = sum(int(frames[i*size + 32*384 + bit*64 + 32] > 128) << bit for bit in range(6))
+        if marker != i // 3:
+            raise ValueError("Incorrect video marker")
+    pcm = array("h", decode("a", len(audio), [], ["-f", "s16le"]))
+    for i in range(len(video)):
+        at = i * CUT * 48000 + 12000
+        hop = pcm[at:at+4800]
+        hz = 10 * sum(a < 0 <= b for a, b in zip(hop, hop[1:]))
+        if abs(hz - (500 + i * 50)) > 10:
+            raise ValueError("Incorrect audio marker")
 
 
 def generate(folder):
@@ -52,6 +79,7 @@ def generate(folder):
     audio = hls("audio", ["-f", "lavfi", "-i", tone, "-c:a", "aac", "-b:a", "96k", "-threads", "1"])
     if video != [CUT*1_000_000] * (SECONDS//CUT) or abs(sum(video)-sum(audio)) > 50_000:
         raise ValueError("Unexpected VOD duration")
+    verify_markers(folder, video, audio)
     data = (folder / "v-init.cmfv").read_bytes()
     off = data.index(b"avcC") + 5
     codec = data[off:off+3].hex().upper()
@@ -77,6 +105,12 @@ def origin(folder):
         def log_message(self, *args):
             pass
 
+        def handle(self):
+            try:
+                super().handle()
+            except ConnectionResetError:
+                pass  # The player closed a keep-alive socket at shutdown.
+
         def do_GET(self):
             name = self.path[1:]
             if (self.path != "/" + name or name not in names or Path(name).name != name
@@ -94,9 +128,7 @@ def origin(folder):
             # This is a server-side count, never used as received bytes.
             try:
                 for i in range(0, len(data), 65536):
-                    if i == 65536 and name == "v17.cmfv":
-                        time.sleep(1.2)
-                    elif i == 0:
+                    if i == 0:
                         time.sleep(.012)
                     elif i % 262144 == 0:
                         time.sleep(.006)

@@ -1,0 +1,62 @@
+namespace player
+
+// This probe-only comparison uses the encoder's actual moof offsets and
+// timestamps for the known, marked 36-cut fixture. No service assumptions.
+priv fn trial_index(mut m:delivery.Movie) -> Vec<u8> needs {Win} {
+    let mode=env("BLOODCUE_INDEX")
+    let dir=env("BLOODCUE_TEST_DIR")
+    if !basename(dir).starts_with("BloodCueStreamProbe-Hls-") || m.groups.len()!=36 {return []}
+    let data=read_bytes(join_path(dir,"seek-layout.bin"),1024,.Local) ?? return []
+    if data.len()!=36*16 {return []}
+    if mode=="sap" || mode=="dash" || mode=="all" {
+        let off=m.first_reference
+        while off+12<=m.prefix.len() {
+            m.prefix.put_u32_be(off+8,0x90000000)
+            off+=12
+        }
+    }
+    if mode=="dash" || mode=="all" {
+        m.prefix.put_u32_be(8,0x64617368)
+    }
+    if mode!="video" && mode!="both" && mode!="all" {return []}
+    let box_bytes:Vec<u8>=[]
+    box_bytes.push_u32_be(0)
+    box_bytes.push_bytes("mfra")
+    for key in [1u32,2] {
+        if key==2 && mode=="video" {break}
+        let base=box_bytes.len()
+        box_bytes.push_u32_be(0)
+        box_bytes.push_bytes("tfra")
+        box_bytes.push_u32_be(0x01000000)
+        box_bytes.push_u32_be(key)
+        box_bytes.push_u32_be(0)
+        box_bytes.push_u32_be(0)
+        let count=0u32
+        for i in 0..m.groups.len() {
+            let g=m.groups[i]
+            let time=i*6*15360+1024
+            let offset=m.prefix.len()+g.offset
+            if key==2 {
+                if g.first==g.end {continue}
+                time=std.bytes.load_u64_be(data,g.first*16+8)
+                offset+=std.bytes.load_u64_be(data,i*16)
+            }
+            box_bytes.push_u64_be(time)
+            box_bytes.push_u64_be(offset)
+            box_bytes.push_bytes([1u8,1,1])
+            count+=1
+        }
+        box_bytes.put_u32_be(base,(box_bytes.len()-base).to_u32())
+        box_bytes.put_u32_be(base+20,count)
+    }
+    let n=box_bytes.len()+16
+    box_bytes.put_u32_be(0,n.to_u32())
+    box_bytes.push_u32_be(16)
+    box_bytes.push_bytes("mfro")
+    box_bytes.push_u32_be(0)
+    box_bytes.push_u32_be(n.to_u32())
+    let out=delivery.free_box(delivery.TRAILER-n) ?? return []
+    out.resize_u8(delivery.TRAILER-n,0)
+    out.push_bytes(box_bytes)
+    move out
+}

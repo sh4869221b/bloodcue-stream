@@ -1,6 +1,7 @@
 namespace player
 
 priv const PROBE_ROUTES:bool=false
+priv fn trial_index(mut _m:delivery.Movie) -> Vec<u8> {[]}
 
 /// The only outbound media transport. The separate diagnostic binary
 /// supplies a deterministic signed fixture in place of this function.

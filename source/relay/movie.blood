@@ -8,6 +8,7 @@ priv struct Window { index:u64,data:Vec<u8> }
 priv struct Transfer { peer:u64,position:u64,end:u64,start:u64=0,status:u32=200,serial:u64=0 }
 priv struct MovieRelay {
     observe:bool=false
+    trailer:Vec<u8>=[]
     serial:u64=0
     trace:RelayTrace=RelayTrace {}
     blocked:Option<browse.Failure>=.None
@@ -163,6 +164,7 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
         let layout=load_movie(mut t,mut relay.keys,mut relay.trace)?
         let clocks:Vec<delivery.TrackClock>=[]
         let first=load_window(t,mut layout,0,mut clocks,mut relay.keys,mut relay.trace)?
+        if relay.observe {relay.trailer=trial_index(mut layout)}
         relay.clocks=move clocks
         relay.cache.push(move first)
         relay.layout=move layout
@@ -216,6 +218,7 @@ priv fn pump_movie(t:delivery.Routes,mut relay:MovieRelay,client:Transfer,cancel
     let tail=relay.layout.size-delivery.TRAILER
     let count=n
     if pos>=tail {
+        if relay.trailer.len()!=0 {return piece(peer,relay.trailer,pos-tail,n,cancel)}
         if pos-tail<8 {
             let data=delivery.free_box(delivery.TRAILER) ?? fail .Invalid
             return piece(peer,data,pos-tail,n,cancel)
