@@ -234,6 +234,15 @@ jobs:
         run: >-
           python bloodcue-core/tests/renderer.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
           --check-native --motion dist/daily-motion.mp4 $env:MOTION
+      - name: Validate the first D3D12 fence, both empty screens and bounded atlas and photo reads
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          PROBE: ${{ needs.build.outputs.probe }}
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: >-
+          ./bloodcue-core/tests/native-video.ps1 -Product Stream -ProbeSha256 $env:PROBE
+          -MotionSha256 $env:MOTION -OutputDirectory dist/startup -StartupOnly -CheckAvailability -DebugLayer
       - name: Launch the optional native pixel probe with a fresh profile and pinned synthetic inputs
         if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
         shell: pwsh
