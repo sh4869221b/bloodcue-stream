@@ -50,6 +50,8 @@ python @trial --decode
 
 音声出力がある環境では `python @trial --engine` で再生・速度・音声・弾幕を、`python @trial --journey` で合成検索結果のダブルクリック、鍵の取得時の配信期限切れと再接続、画質切り替え、ログアウト後の公開再生を検査できます。
 
+PR の `[daily-performance]` では、同じ画面構成を持つ v0.1.10 の検査用 EXE と描画結果、HLS の起動とシークを比較します。通常版 ZIP の再生比較は引き続き v0.1.3 が基準です。`[relay-diagnostics]` では高画質再生と長時間シークの問題を v0.1.9 で再現し、更新版での動作を確認します。
+
 PR で 1080p60 の 1 倍・2 倍を配布版と比較する手順と、[NUCBOX での確認方法](https://github.com/sh4869221b/bloodcue-core/blob/2893f4c15eec23301dc690b8d7c46c608b801cbf/docs/PERFORMANCE.md#nucbox) は Core の [性能測定記録](https://github.com/sh4869221b/bloodcue-core/blob/2893f4c15eec23301dc690b8d7c46c608b801cbf/docs/PERFORMANCE.md) を参照してください。
 
 Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/2893f4c15eec23301dc690b8d7c46c608b801cbf/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに未使用の版タグを作成し、その版のリリースノート（[v0.1.10 の例](releases/v0.1.10.md)）とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。
