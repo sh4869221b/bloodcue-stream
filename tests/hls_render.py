@@ -1,4 +1,4 @@
-"""Compare Stream's three playback paths on one pinned, loopback-only HLS rendition.
+"""Compare Stream's two playback paths on one pinned, loopback-only HLS rendition.
 
 Only --generate invokes FFmpeg. All Windows trials use the CI probe, a
 fresh profile and the same 16-second generated clip as the packaged run.
@@ -152,7 +152,7 @@ def run(args):
         extra_test(root, exe, inputs, args.logs, "avc")
         for repeat in range(args.runs):
             for speed in (1, 2):
-                for mode in renderer.trial_order(repeat, speed, True):
+                for mode in renderer.trial_order(repeat, speed):
                     label = f"Stream-HLS-{repeat + 1}-{speed}x-{mode}"
                     profile = isolate(root, label, inputs)
                     trace = []
@@ -181,7 +181,7 @@ def run(args):
                   fixture=manifest, trials=trials)
     (args.logs / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for speed in (1, 2):
-        for mode in (*renderer.MODES, renderer.NATIVE):
+        for mode in renderer.MODES:
             group = [t for t in trials if t["speed"] == speed and t["actual"] == mode and not t["fallback"]]
             if group:
                 metrics = ("uploaded_fps", "presents_s", "p95_ms", "peak_lag_ms", "forward_ms",

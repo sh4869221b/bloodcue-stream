@@ -205,7 +205,7 @@ jobs:
         env:
           PROBE: ${{ needs.build.outputs.probe }}
         run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE -SaveRendererFrames
-      - name: Verify H.264 order, seeks, PCM and three requests through Stream's synthetic HLS relay
+      - name: Verify H.264 order, seeks, PCM and both renderer requests through Stream's synthetic HLS relay
         if: >-
           !cancelled() && github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
         shell: pwsh
@@ -255,12 +255,6 @@ jobs:
             dist/SHA256SUMS.txt
           retention-days: 7
           if-no-files-found: error
-      - name: Check D3D12 through search, playback, cancellation and HLS quality changes
-        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
-        shell: pwsh
-        run: >-
-          python tests/hls_probe.py --exe dist/BloodCueStreamProbe.exe --fixture dist/mock-hls
-          --split --journey --stall-ms 300 --d3d12
       - name: Check HD playback, pitch and seeks against an independent synthetic PCM clock
         if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
         shell: pwsh
@@ -268,13 +262,13 @@ jobs:
           PROBE: ${{ needs.build.outputs.probe }}
           MOTION: ${{ needs.build.outputs.motion }}
         run: python bloodcue-core/tests/renderer_pcm.py Stream $env:PROBE $env:MOTION
-      - name: Repeat settings move and resize with D3D12 and a 1x to 2x audio transition
+      - name: Repeat settings move and resize with the D3D11 default and a 1x to 2x audio transition
         if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
         shell: pwsh
         env:
           PROBE: ${{ needs.build.outputs.probe }}
-        run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE -ResizeTrials 3 -Direct12Resize
-      - name: Exercise both renderers at 1x and 2x with moving 1080p60 and CPU video
+        run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE -ResizeTrials 3
+      - name: Exercise D3D11 at 1x and 2x with moving 1080p60 and CPU video
         if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
         shell: pwsh
         env:

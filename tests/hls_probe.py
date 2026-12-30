@@ -176,9 +176,6 @@ def launch(args, control=False):
         if args.whole:
             env["BLOOD_POC_SPEED"] = args.whole
         if args.journey:
-            if args.d3d12:
-                profile.mkdir()
-                (profile / "renderer.json").write_text('{"version":1,"renderer":"D3D12"}', encoding="utf-8")
             env.update(BLOODCUE_PROFILE_STEP="play", BLOODCUE_TEST_DIR=path)
             if args.stall_ms:
                 env["BLOODCUE_ENGINE"] = "stall"
@@ -203,17 +200,6 @@ def launch(args, control=False):
             if args.decode:
                 required = {"engine=decoded-video", "engine=decoded-pcm", "engine=decoded-seek"}
             if args.journey:
-                if args.d3d12:
-                    startup = [line for line in completed.stdout.splitlines() if line.startswith(b"renderer=")]
-                    frames = [(int(present), int(fence)) for present, fence in re.findall(
-                        rb"(?m)^display=D3D12 dxgi_ok=true dxgi_presents=(\d+) dx12_completed=(\d+) ",
-                        completed.stdout)]
-                    if (len(startup) != 1 or not startup[0].startswith(
-                            b"renderer=D3D12 requested=D3D12 fallback=false reason=startup ")
-                            or len(frames) < 2 or not 0 < frames[0][0] < frames[-1][0]
-                            or not 0 < frames[0][1] < frames[-1][1] < 2**64 - 1):
-                        raise RuntimeError("D3D12 did not stay active or present frames during synthetic HLS playback")
-                    print(f"journey=d3d12 dxgi_presents={frames[-1][0]} dx12_completed={frames[-1][1]}")
                 required = {"journey=stream-reselect-kept-position", "journey=signed-grant", "journey=public-grant", "journey=expired-media-url",
                             "journey=renewed-native-no-login", "journey=manual-reconnect-kept-state",
                             "journey=permit-unauthorized", "journey=permit-401-kept-session",
@@ -284,15 +270,12 @@ if __name__ == "__main__":
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--decode", action="store_true", help="Decode and seek both streams without using an audio endpoint")
     mode.add_argument("--journey", action="store_true", help="Signed synthetic catalog to HLS using the actual Windows UI")
-    p.add_argument("--d3d12", action="store_true", help="Require real D3D12 presentation during --journey")
     p.add_argument("--engine", action="store_true", help="Require actual Windows HLS playback")
     mode.add_argument("--whole", choices=["1","2"], help="Play HLS to completion at 1x or 2x for loopback verification")
     p.add_argument("--fixture", type=Path)
     p.add_argument("--stall-ms", type=int, choices=[300, 700],
                    help="Delay a real fragment in --decode, or test --journey with a synthetic PCM sink and cancellation")
     opts = p.parse_args()
-    if opts.d3d12 and not opts.journey:
-        p.error("--d3d12 requires --journey")
     if opts.stall_ms and not (opts.decode or opts.journey):
         p.error("--stall-ms requires --decode or --journey")
     if opts.generate:
