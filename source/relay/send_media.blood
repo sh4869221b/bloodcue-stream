@@ -30,6 +30,17 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
     if Win.headers(req,0x20000013,0,mut value,mut n,0)==0 {fail native_http_failure(.Headers)}
     let status=value[0]
     if status!=200 && !(post && status==201) && !(accept_range && status==206) {fail .Status(status)}
+    // Separate a successful HTTP status from any subsequent body error.
+    // Never log URLs, grant material or counts for individual key reads.
+    if operation==.Manifest && env("BLOOD_TRACE")=="1" {
+        log("relaydiag=upstream stage=playlist status=$status")
+    }
+    errdefer {
+        if operation!=.Manifest && env("BLOOD_TRACE")=="1" {
+            let stage=if post {"grant"} else {"media"}
+            log("relaydiag=upstream stage=$stage status=$status")
+        }
+    }
     let range=single_header(req,53)
     if (status==206)!=(range!="") {fail .Partial}
     n[0]=4

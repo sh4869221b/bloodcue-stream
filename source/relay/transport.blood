@@ -46,17 +46,25 @@ priv fn receive_header(peer:u64) -> Option<str> needs {Win,StreamNet} {
     }
     .None
 }
-priv fn transmit(peer:u64,data:[u8],cancel:u64) -> bool needs {Win,StreamNet} {
+// Count bytes actually accepted by Winsock even when a later send in
+// the same piece is interrupted. Do not retry a failed partial write.
+@derive(Copy)
+priv struct SentPiece {count:u64=0,complete:bool=false}
+priv fn send_piece(peer:u64,data:[u8],cancel:u64) -> SentPiece needs {Win,StreamNet} {
     let start=Win.ticks()
     let pos=0u64
     while pos<data.len() {
-        if cancelled(cancel) || Win.ticks()-start>20000 {return false}
+        if cancelled(cancel) || Win.ticks()-start>20000 {break}
         let last=std.num.min(pos+65536,data.len())
         let n=StreamNet.send(peer,data[pos..last],(last-pos).to_i32(),0)
-        if n<=0 {return false}
+        if n<=0 {break}
         pos+=n.to_u64()
     }
-    true
+    SentPiece {count:pos,complete:pos==data.len()}
+}
+
+priv fn transmit(peer:u64,data:[u8],cancel:u64) -> bool needs {Win,StreamNet} {
+    send_piece(peer,data,cancel).complete
 }
 
 priv fn reject_read(fd:u64,cancel:u64,status:str) needs {Win,StreamNet} {
@@ -115,7 +123,7 @@ priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay)
             // MF can try another reader for the same URL. Never repeat a
             // refused or throttled startup on the same playback permit.
             if relay.layout.size==0 && (e==.Refused || e==.Busy) {relay.blocked=.Some(e)}
-            relay_failure(relay.trace,e,if e==.Refused {403u32} else {502u32})
+            relay_failure(relay.trace,e,.None)
             if e==.Refused {reject_read(conn,cancel,"403 Forbidden");fail .Refused}
         }
         reject_read(conn,cancel,"502 Bad Gateway")

@@ -63,9 +63,29 @@ priv fn relay_http_failure(phase:RelayPhase,e:HttpFailure) needs {Win} {
     log("relaydiag=http stage=${relay_phase(phase)} error=$kind status=$status win32=$code")
 }
 
-priv fn relay_failure(t:RelayTrace,e:browse.Failure,status:u32) needs {Win} {
+priv fn relay_failure(t:RelayTrace,e:browse.Failure,active:Option<Transfer>) needs {Win} {
     if !t.enabled {return}
-    log("relaydiag=error stage=${relay_phase(t.phase)} error=${relay_reason(e)} local=$status group=${t.group} slot=${t.slot} video=${t.video} audio=${t.audio}")
+    let status=if e==.Refused {403u32} else {502u32}
+    let expected=0u64
+    let sent=0u64
+    let phase="before"
+    if active is .Some(c) {
+        status=c.status
+        expected=c.end-c.start
+        sent=c.position-c.start
+        phase="body"
+    }
+    log("relaydiag=error phase=$phase stage=${relay_phase(t.phase)} error=${relay_reason(e)} local=$status expected=$expected sent=$sent group=${t.group} slot=${t.slot} video=${t.video} audio=${t.audio}")
+}
+
+@derive(Copy)
+priv enum TransferEnd { Complete,Peer,Write,Stopped,Failed }
+
+priv fn trace_end(c:Transfer,end:TransferEnd) needs {Win} {
+    let reason=match end {
+        .Complete=>"complete",.Peer=>"peer",.Write=>"write",.Stopped=>"stopped",.Failed=>"failed"
+    }
+    log("relaydiag=close phase=body local=${c.status} expected=${c.end-c.start} sent=${c.position-c.start} reason=$reason")
 }
 
 priv fn trace_variant(root:str,choice:delivery.Variant) needs {Win} {

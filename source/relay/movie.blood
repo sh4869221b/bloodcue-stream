@@ -5,7 +5,7 @@ namespace player
 /// on the same private endpoint. No path, cache entry or disk file is made.
 priv struct Window { index:u64,data:Vec<u8> }
 @derive(Copy)
-priv struct Transfer { peer:u64,position:u64,end:u64 }
+priv struct Transfer { peer:u64,position:u64,end:u64,start:u64=0,status:u32=200 }
 priv struct MovieRelay {
     trace:RelayTrace=RelayTrace {}
     blocked:Option<browse.Failure>=.None
@@ -156,7 +156,7 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
         relay.cache.push(move first)
         relay.layout=move layout
     }
-    relay.trace.phase=.Range
+    relay.trace=RelayTrace {enabled:relay.trace.enabled,phase:.Range}
     let size=relay.layout.size
     let .Some(span)=delivery.movie_range(q.range,size) else {
         if relay.trace.enabled {log("relaydiag=response local=416")}
@@ -171,27 +171,29 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
     let slice=if q.range=="" {""} else {"Content-Range: bytes ${span.start}-${span.end-1}/$size\r\n"}
     let headers="HTTP/1.1 $status\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\n${slice}Content-Length: ${span.end-span.start}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
     let sent=transmit(conn,headers,cancel)
+    let code=if q.range=="" {200u32} else {206u32}
     if relay.trace.enabled {
-        let code=if q.range=="" {200u32} else {206u32}
-        log("relaydiag=response local=$code head=${q.head} sent=$sent size=$size")
+        let expected=if q.head {0u64} else {span.end-span.start}
+        log("relaydiag=response local=$code head=${q.head} headers=$sent size=$size expected=$expected")
     }
     if !sent || q.head {return false}
-    let client=Transfer {peer:conn,position:span.start,end:span.end}
+    let client=Transfer {peer:conn,position:span.start,end:span.end,start:span.start,status:code}
     if pos==relay.clients.len() {relay.clients.push(client)} else {relay.clients[pos]=client}
     true
 }
 
-priv fn piece(peer:u64,data:[u8],offset:u64,n:u64,cancel:u64) -> u64 needs {Win,StreamNet} {
-    if offset>=data.len() {return 0}
+priv fn piece(peer:u64,data:[u8],offset:u64,n:u64,cancel:u64) -> SentPiece needs {Win,StreamNet} {
+    if offset>=data.len() {return SentPiece {}}
     let count=std.num.min(n,data.len()-offset)
-    if transmit(peer,data[offset..offset+count],cancel) {count} else {0u64}
+    send_piece(peer,data[offset..offset+count],cancel)
 }
 
 /// Fairly pump at most one 64 KiB piece per connection. A reader can
 /// stop consuming a long response while opening its audio or seek range.
-priv fn pump_movie(t:delivery.Routes,mut relay:MovieRelay,client:Transfer,cancel:u64) -> u64
+priv fn pump_movie(t:delivery.Routes,mut relay:MovieRelay,client:Transfer,cancel:u64) -> SentPiece
     needs {Win,StreamNet,Fragments,Cng} fails {browse.Failure}
 {
+    if relay.trace.enabled {relay.trace=RelayTrace {enabled:true,phase:.Range}}
     let peer=client.peer
     let pos=client.position
     let n=std.num.min(65536u64,client.end-pos)
@@ -215,11 +217,15 @@ priv fn pump_movie(t:delivery.Routes,mut relay:MovieRelay,client:Transfer,cancel
     // The unused portion of every seek slot is all zeroes. Each send
     // consumes its slice synchronously, including partial Range responses.
     if relay.padding.len()==0 {relay.padding=Vec.filled<u8>(65536,0)}
-    if transmit(peer,relay.padding[0..count],cancel) {count} else {0u64}
+    send_piece(peer,relay.padding[0..count],cancel)
 }
 
-priv fn close_transfers(clients:[Transfer]) needs {StreamNet} {
-    for c in clients {if c.peer!=BAD_HANDLE {let _=StreamNet.close(c.peer)}}
+priv fn close_transfers(clients:[Transfer],trace:bool) needs {Win,StreamNet} {
+    for c in clients {
+        if c.peer==BAD_HANDLE {continue}
+        if trace {trace_end(c,.Stopped)}
+        let _=StreamNet.close(c.peer)
+    }
 }
 // WSAPOLLFD consists of a SOCKET, 16-bit events and revents, then
 // padding. The listener is followed by the live video and audio readers.
@@ -260,21 +266,24 @@ priv fn pump_clients(fd:u64,t:delivery.Routes,mut relay:MovieRelay,cancel:u64,no
         if events==0 {continue}
         let i=watch.slots[k]
         let client=relay.clients[i]
-        let sent=0u64
+        let end=TransferEnd.Peer
         if (events&16)!=0 {
             let result=try pump_movie(t,mut relay,client,cancel)
-            if result is .Ok(n) {sent=n}
-            else if result is .Err(e) {
+            if result is .Ok(piece_sent) {
+                client.position+=piece_sent.count
+                relay.clients[i].position=client.position
+                if piece_sent.complete && piece_sent.count!=0 && client.position<client.end {continue}
+                end=if client.position==client.end {.Complete} else if cancelled(cancel) {.Stopped} else {.Write}
+            } else if result is .Err(e) {
                 // Headers are already committed. No second HTTP response.
-                relay_failure(relay.trace,e,0)
+                relay_failure(relay.trace,e,.Some(client))
+                end=.Failed
                 if e==.Refused && notice!=0 {let _=Win.signal(notice)}
             }
         }
-        relay.clients[i].position+=sent
-        if sent==0 || relay.clients[i].position>=client.end {
-            let _=StreamNet.close(client.peer)
-            relay.clients[i].peer=BAD_HANDLE
-        }
+        if relay.trace.enabled && !(end is .Failed) {trace_end(client,end)}
+        let _=StreamNet.close(client.peer)
+        relay.clients[i].peer=BAD_HANDLE
     }
     let events=(watch.fields[1]>>16)&0xffff
     if (events&256)!=0 {.Accept} else if events==0 {.Continue} else {.Closed}

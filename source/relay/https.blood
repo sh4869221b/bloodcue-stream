@@ -12,7 +12,7 @@ priv enum MediaRequest {
     Fragment {resource:delivery.Resource,range:str,bid:str}
 }
 @derive(Copy, Eq)
-priv enum MediaOperation { Grant, Media, Identity }
+priv enum MediaOperation { Grant, Manifest, Media, Identity }
 priv enum MediaReply { Issued(Permit),Chunk(MediaChunk),InvalidPermit }
 
 priv fn media_header(req:u64,kind:u32,mut index:[u32;1]) -> str needs {StreamNet} {
@@ -81,7 +81,9 @@ priv fn media_response(session:HttpSession,query:MediaRequest) -> MediaReply
                 // Do not fall back to an unauthenticated or ranged key read.
                 if resource.origin!=.Delivery || range!="" || extra=="" {fail .Partial}
                 operation=.Identity
-            } else if range!="" && !delivery.playlist(resource) && delivery.valid_range(range) {
+            } else if delivery.playlist(resource) {
+                operation=.Manifest
+            } else if range!="" && delivery.valid_range(range) {
                 extra="${extra}Range: $range\r\n"
                 accept_range=true
             }

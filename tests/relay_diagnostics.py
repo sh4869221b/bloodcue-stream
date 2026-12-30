@@ -1,6 +1,7 @@
 """Synthetic short-opening HLS comparison. The only socket is the local test relay."""
 import argparse
 import math
+import http.client
 import os
 from pathlib import Path
 import re
@@ -60,6 +61,30 @@ def diagnostics(raw):
     return "\n".join(lines)
 
 
+def short_response(base, cut, total, partial):
+    """Expect data only up to the start of the deliberately corrupt second group."""
+    conn = http.client.HTTPConnection("127.0.0.1", base.port, timeout=8)
+    expected = 4096 if partial else total
+    sent = 2048 if partial else cut
+    status = 206 if partial else 200
+    try:
+        headers = {"Range": f"bytes={cut-2048}-{cut+2047}"} if partial else {}
+        conn.request("GET", base.path, headers=headers)
+        response = conn.getresponse()
+        assert response.status == status and int(response.getheader("Content-Length")) == expected
+        assert response.getheader("Cache-Control") == "no-store"
+        # Read the known prefix first so even a reset can only indicate EOF
+        # at the exact boundary. No sample data is written to disk or logs.
+        assert len(response.read(sent)) == sent
+        try:
+            assert response.read(1) == b""
+        except ConnectionResetError:
+            pass
+    finally:
+        conn.close()
+    return f"local={status} expected={expected} sent={sent} group=1 "
+
+
 def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
     with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-") as d:
         root = Path(d)
@@ -72,6 +97,8 @@ def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
             (media / "init.mp4").write_bytes(SENTINEL.encode())
         elif fault == "video-fragment":
             (media / "part0.m4s").write_bytes(SENTINEL.encode())
+        elif fault == "body":
+            (media / "part1.m4s").write_bytes(SENTINEL.encode())
         env = dict(os.environ, BLOOD_TRACE=str(int(trace)), BLOODCUE_RELAY="0" if decode else "1",
                    BLOODCUE_ENGINE="decode" if decode else "0", BLOODCUE_FIXTURE_STATUS=fault)
         cmd = [str(exe.resolve()), "--profile-dir", d, "--demo"]
@@ -99,7 +126,8 @@ def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
                 assert ready.is_file()
                 base = urlsplit(ready.read_text())
                 assert base.hostname == "127.0.0.1"
-                status = 403 if fault == "403" else 502 if fault or (high and old) else 200
+                rejected = (fault and fault != "body") or (high and old)
+                status = 403 if fault == "403" else 502 if rejected else 200
                 for _ in range(2):
                     code, headers, body = get(base, base.path, "HEAD")
                     assert code == status and not body, (code, status)
@@ -111,7 +139,10 @@ def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
                     start = sidx + int.from_bytes(prefix[sidx:sidx+4], "big")
                     lengths = [int.from_bytes(prefix[sidx+32+i*12:sidx+36+i*12], "big") for i in range(8)]
                     assert start + sum(lengths) + 65536 == total
-                    for i in [0, 1, 3, 5, 6, 7, 0]:
+                    if fault == "body":
+                        cuts = [short_response(base, start + lengths[0], total, partial)
+                                for partial in (False, True)]
+                    for i in ([] if fault == "body" else [0, 1, 3, 5, 6, 7, 0]):
                         offset = start + sum(lengths[:i])
                         code, _, body = get(base, base.path, headers={"Range": f"bytes={offset}-{offset+511}"})
                         assert code == 206 and body[4:8] == b"moof"
@@ -138,14 +169,21 @@ def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
         elif fault in ("403", "429"):
             assert lines.count(f"relaydiag=http stage=playlist error=status status={fault} ") == 1
             assert lines.count(f"local={status} ") == 2
+        elif fault == "body":
+            for cut in cuts:
+                assert f"relaydiag=error phase=body stage=video-fragment error=invalid {cut}" in lines
+                print("short-body=" + cut.strip())
+            assert "local=502 " not in lines
         elif fault:
-            assert f"relaydiag=error stage={fault} " in lines and "local=502 " in lines
+            assert f"relaydiag=error phase=before stage={fault} " in lines
+            assert "local=502 expected=0 sent=0 " in lines
         else:
             assert "codec=avc " in lines
             assert f"width={folder.name.split('x')[0]} height={folder.name.split('x')[1]} " in lines
             sizes = re.findall(r"reserved=(\d+) slot=(\d+)", lines)
             assert len(sizes) == 1 and (int(sizes[0][0]) < int(sizes[0][1])) == high
             assert "relaydiag=response local=206" in lines
+            assert "relaydiag=close phase=body local=206 expected=512 sent=512 reason=complete" in lines
         print(f"old={old} fixture={folder.name} trace={trace} fault={fault or 'none'} local={status}")
 
 
@@ -166,5 +204,5 @@ if __name__ == "__main__":
             trial(args.exe, fixture)
             trial(args.exe, fixture, decode=True)
         trial(args.exe, fixture, trace=False)
-        for failure in ("variant", "parse-video-init", "video-fragment", "403", "429"):
+        for failure in ("variant", "parse-video-init", "video-fragment", "403", "429", "body"):
             trial(args.exe, fixture, fault=failure)
