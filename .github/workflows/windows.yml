@@ -143,7 +143,7 @@ jobs:
         shell: pwsh
         env:
           PROBE: ${{ needs.build.outputs.probe }}
-        run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE
+        run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE -SaveRendererFrames
       - name: Verify identity HLS with loopback-only fixtures and native Media Foundation
         shell: pwsh
         run: |
@@ -173,6 +173,18 @@ jobs:
           python bloodcue-core/tests/daily.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
           --software --seek --motion dist/daily-motion.mp4 $env:MOTION
           --probes dist/ReferenceProbe.exe $env:OLD dist/BloodCueStreamProbe.exe $env:NEW
+      - name: Check D3D12 through search, playback, cancellation and HLS quality changes
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        run: >-
+          python tests/hls_probe.py --exe dist/BloodCueStreamProbe.exe --fixture dist/mock-hls
+          --split --journey --stall-ms 300 --d3d12
+      - name: Repeat settings move and resize with D3D12 and a 1x to 2x audio transition
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          PROBE: ${{ needs.build.outputs.probe }}
+        run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE -ResizeTrials 3 -Direct12Resize
       - name: Exercise both renderers at 1x and 2x with moving 1080p60 and CPU video
         if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
         shell: pwsh
@@ -223,6 +235,8 @@ jobs:
             dist/BloodCue-Stream-win-x64.zip
             dist/SHA256SUMS.txt
             dist/daily-motion.mp4
+            dist/frames/renderer-100.png
+            dist/frames/renderer-150.png
             bloodcue-core/tests/renderer.py
             bloodcue-core/tests/daily.py
             bloodcue-core/testdata/hd60.mp4
