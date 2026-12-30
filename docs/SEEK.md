@@ -6,6 +6,8 @@
 
 調査開始時の main は Stream `83e9971c2625c4d20aab06c4aa31143a499d89bb`、Core `943f5dc254410e3dc5688ada71ac9fa163962740`、Local `af58887c08ea3ab94a719ac7ecb44af9b837aaf2` です。ツールチェーンは Blood 0.0.27 と Zig 0.14.1 です。
 
+最終確認では、関連作品タブが入った Stream `88e3edc65704cf19ac284f6ff3612503fae7bcf4` と Core `36d1abb8cd66a0749dec48dbf982c272db7f01cf` を取り込みました。Local は `a51316dfa7f25120ac6ec7b5f2da19eef1e63ab6` の独立作業コピーで Core を差し替えて確認します。
+
 [同じ合成素材での比較](https://github.com/sh4869221b/bloodcue-stream/actions/runs/52744410711) では、D3D11・1 倍速のシークバーで 10.44 秒付近から 180.27 秒付近へ移動しました。初回表示までの受信量は WinHTTP が返した本文の合計です。
 
 | 調査用の条件 | 受信バイト | ローカルの Range 数 | 初回表示まで |
