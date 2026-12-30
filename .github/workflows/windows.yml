@@ -214,6 +214,15 @@ jobs:
         run: >-
           python bloodcue-core/tests/renderer.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
           --check-native --motion dist/daily-motion.mp4 $env:MOTION
+      - name: Launch the optional native pixel probe with a fresh profile and pinned synthetic inputs
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        shell: pwsh
+        env:
+          PROBE: ${{ needs.build.outputs.probe }}
+          MOTION: ${{ needs.build.outputs.motion }}
+        run: >-
+          ./bloodcue-core/tests/native-video.ps1 -Product Stream -ProbeSha256 $env:PROBE
+          -MotionSha256 $env:MOTION -OutputDirectory dist/diagnostics -CheckAvailability
       - name: Verify the Windows-tested distribution and write its checksum
         if: >-
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
@@ -265,5 +274,19 @@ jobs:
             bloodcue-core/docs/NUCBOX.md
             bloodcue-core/docs/BLOOD.md
             bloodcue-core/docs/BUILD.md
+          retention-days: 7
+          if-no-files-found: error
+
+      # Hardware-only diagnostics are never included in the player ZIP.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
+        with:
+          name: stream-native-video-probe-${{ github.event.pull_request.head.sha }}
+          path: |
+            dist/BloodCueStreamProbe.exe
+            dist/daily-motion.mp4
+            bloodcue-core/tests/native-video.ps1
+            bloodcue-core/tests/save-synthetic-frames.ps1
+            bloodcue-core/tests/login-storage.ps1
           retention-days: 7
           if-no-files-found: error
