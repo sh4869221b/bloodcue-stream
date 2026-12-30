@@ -50,11 +50,15 @@ jobs:
       - name: Test, cross-build and inspect the Windows ZIP
         id: player
         run: bloodcue-core/tools/ci-player.sh
-      - name: Generate one moving 1080p60 input for both versions
+      - name: Generate and verify one moving 1080p60 input for the comparison
         id: motion
+        env:
+          EXPERIMENT: ${{ github.head_ref == 'experiment/d3d12-present' }}
         if: github.event_name == 'pull_request' && (github.head_ref == 'experiment/d3d12-present' || contains(github.event.pull_request.body, '[daily-performance]'))
         run: |
-          python3 bloodcue-core/tests/perf/motion.py dist/daily-motion.mp4
+          args=()
+          if [[ "$EXPERIMENT" == 'true' ]]; then args+=(--fixed); fi
+          python3 bloodcue-core/tests/perf/motion.py dist/daily-motion.mp4 "${args[@]}"
           echo "sha256=$(sha256sum dist/daily-motion.mp4 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - name: Check AVC profiles, framing, reference pictures and B-frame order in Blood
         if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
