@@ -10,6 +10,7 @@ priv enum RelayPhase {
     Capacity,Origin,Clock,Padding,Range,Transfer
 }
 
+@derive(Copy)
 priv struct RelayTrace {
     enabled:bool=false
     phase:RelayPhase=.Master

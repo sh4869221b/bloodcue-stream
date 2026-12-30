@@ -55,7 +55,7 @@ def generate(dest):
 def diagnostics(raw):
     lines = [v.decode("ascii") for v in raw.splitlines() if v.startswith(b"relaydiag=")]
     for line in lines:
-        assert re.fullmatch(r"relaydiag=[a-z-]+(?: [a-z_]+=[a-z0-9-]+)*", line)
+        assert re.fullmatch(r"relaydiag=[a-z-]+(?: (?:[a-z_]+|win32)=[a-z0-9-]+)*", line)
         assert all(v not in line for v in (SENTINEL, "domand", "fixture", "cookie", "session", "secret"))
     return "\n".join(lines)
 
@@ -81,6 +81,7 @@ def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
             if high and old:
                 assert proc.returncode == 92
                 codes = re.findall(rb"error=SourceReader hr=(-?\d+)", proc.stdout)
+                assert codes, "Expected a SourceReader failure on the original relay"
                 print("baseline-source-reader=" + ",".join(c.decode() for c in codes))
             else:
                 assert proc.returncode == 0, f"Decoder failed with code {proc.returncode}"
