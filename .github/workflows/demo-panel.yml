@@ -1,0 +1,49 @@
+name: Check the packaged Stream demo panel
+
+on:
+  push:
+    branches: [validation/stream-demo-panel-71f3379]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  panel:
+    name: Reproduce and verify demo visibility on both frozen ZIPs
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Retrieve the reference Stream package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52761815773
+          artifact-ids: 18246655218
+          digest-mismatch: error
+          merge-multiple: true
+          path: dist/main
+      - name: Retrieve the comparison Stream package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52774997067
+          artifact-ids: 18252043515
+          digest-mismatch: error
+          merge-multiple: true
+          path: dist/candidate
+      - name: Retrieve the deterministic synthetic motion fixture
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52735178259
+          artifact-ids: 18234516398
+          digest-mismatch: error
+          merge-multiple: true
+          path: dist/fixture
+      - name: Run the offline 2x demo with both profiles on both unmodified executables
+        run: python -B -X utf8 tests/demo_panel_ci.py
