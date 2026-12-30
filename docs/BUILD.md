@@ -1,6 +1,6 @@
 # BloodCue Stream をビルドする
 
-Windows x64 が対象です。Linux x86-64 から Blood 0.0.26 と Zig 0.14.1 でクロスビルドします。Docker や Go は不要です。必要なツールと照合値は [対応する Core のビルドガイド](https://github.com/sh4869221b/bloodcue-core/blob/befef994bc160a3e8c0f43e5fb63c2d083abc12d/docs/BUILD.md) にあります。
+Windows x64 が対象です。Linux x86-64 から Blood 0.0.27 と Zig 0.14.1 でクロスビルドします。Docker や Go は不要です。必要なツールと照合値は [対応する Core のビルドガイド](https://github.com/sh4869221b/bloodcue-core/blob/2893f4c15eec23301dc690b8d7c46c608b801cbf/docs/BUILD.md) にあります。
 
 ~~~bash
 set -euo pipefail
@@ -19,7 +19,7 @@ bloodcue-core/tools/ci-player.sh
 sha256sum dist/BloodCueStreamProbe.exe
 ~~~
 
-`dist/BloodCue-Stream-win-x64.zip` が通常の入口を持つ未署名の配布用ファイルです。`dist/BloodCueStreamProbe.exe` は検査専用です。既存クローンでサブモジュールがない場合は `git submodule update --init` を実行します。Core の固定コミットは `befef994bc160a3e8c0f43e5fb63c2d083abc12d` です。`--remote` を使うと別のコミットになり、照合が失敗する場合があります。
+`dist/BloodCue-Stream-win-x64.zip` が通常の入口を持つ未署名の配布用ファイルです。`dist/BloodCueStreamProbe.exe` は検査専用です。既存クローンでサブモジュールがない場合は `git submodule update --init` を実行します。Core の固定コミットは `2893f4c15eec23301dc690b8d7c46c608b801cbf` です。`--remote` を使うと別のコミットになり、照合が失敗する場合があります。
 
 テスト用 HLS の生成には FFmpeg と OpenSSL のコマンドが必要です。Linux で同梱の合成動画を分割し、暗号化した比較用データも生成します。アプリの実行にはこの 2 つのコマンドは不要です。
 
@@ -50,6 +50,6 @@ python @trial --decode
 
 音声出力がある環境では `python @trial --engine` で再生・速度・音声・弾幕を、`python @trial --journey` で合成検索結果のダブルクリック、鍵の取得時の配信期限切れと再接続、画質切り替え、ログアウト後の公開再生を検査できます。
 
-PR で 1080p60 の 1 倍・2 倍を配布版と比較する手順と、[NUCBOX での確認方法](https://github.com/sh4869221b/bloodcue-core/blob/befef994bc160a3e8c0f43e5fb63c2d083abc12d/docs/PERFORMANCE.md#nucbox) は Core の [性能測定記録](https://github.com/sh4869221b/bloodcue-core/blob/befef994bc160a3e8c0f43e5fb63c2d083abc12d/docs/PERFORMANCE.md) を参照してください。
+PR で 1080p60 の 1 倍・2 倍を配布版と比較する手順と、[NUCBOX での確認方法](https://github.com/sh4869221b/bloodcue-core/blob/2893f4c15eec23301dc690b8d7c46c608b801cbf/docs/PERFORMANCE.md#nucbox) は Core の [性能測定記録](https://github.com/sh4869221b/bloodcue-core/blob/2893f4c15eec23301dc690b8d7c46c608b801cbf/docs/PERFORMANCE.md) を参照してください。
 
-Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/befef994bc160a3e8c0f43e5fb63c2d083abc12d/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに新しいタグ `v0.1.10` を作成し、[リリースノート](releases/v0.1.10.md) とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。
+Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/2893f4c15eec23301dc690b8d7c46c608b801cbf/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに未使用の版タグを作成し、その版のリリースノート（[v0.1.10 の例](releases/v0.1.10.md)）とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。
