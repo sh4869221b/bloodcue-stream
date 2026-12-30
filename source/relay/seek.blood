@@ -1,7 +1,7 @@
 namespace player
 
 priv struct Landing {picture:delivery.AccessPoint,sound:delivery.AccessPoint}
-priv struct MovieView {id:u64=0,index:Vec<u8>=[]}
+priv struct MovieView {id:u64=0,index:Vec<u8>=[],failure:Option<browse.Failure>=.None}
 
 priv fn point_of(m:delivery.Movie,w:Window,track:u64) -> Option<delivery.AccessPoint> {
     if w.data.len()<=8 || w.index>=m.groups.len() {return .None}

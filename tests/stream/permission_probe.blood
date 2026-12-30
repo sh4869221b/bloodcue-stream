@@ -5,8 +5,8 @@ priv const PROBE_ROUTES:bool=true
 /// Replace the network at its last outbound boundary. All metadata,
 /// scope decisions, request headers and relay responses are produced
 /// by the same functions as the portable executable.
-priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,operation:MediaOperation,started:u64)
-    -> MediaReply needs {Win,StreamNet} fails {HttpFailure}
+priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_range:bool,operation:MediaOperation,started:u64,lane:ReadLane)
+    -> MediaReply needs {Win,StreamNet,std.Unsafe} fails {HttpFailure}
 {
     check_request_since(session,started)?
     let stage=env("BLOODCUE_PROFILE_STEP")

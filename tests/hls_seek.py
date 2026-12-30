@@ -22,6 +22,9 @@ def check_reads(events, requests):
     """Charge only bytes returned by WinHTTP, even after an interrupted response."""
     started = {r["us"]: r["part"] for r in events if r["seekdiag"] == "fetch"}
     finished = {r["start"]: r for r in events if r["seekdiag"] == "body"}
+    if len(started) != sum(r["seekdiag"] == "fetch" for r in events) or len(finished) != sum(
+            r["seekdiag"] == "body" for r in events):
+        raise ValueError("Duplicate request or response")
     reads = Counter()
     for r in events:
         if r["seekdiag"] == "read":
@@ -32,7 +35,10 @@ def check_reads(events, requests):
         raise ValueError("Origin and WinHTTP requests differ")
     for (stamp, name), request in zip(started.items(), requests):
         body = finished[stamp]
-        if (name != body["part"] or reads[stamp] != body["bytes"] or reads[stamp] > request["size"]
+        # The detached native read carries only the numeric start stamp.
+        detached = body.get("detached") == "true"
+        if ((not detached and name != body.get("part")) or (detached and body["complete"] != "false")
+                or reads[stamp] != body["bytes"] or reads[stamp] > request["size"]
                 or (body["complete"] == "true" and reads[stamp] != request["size"])):
             raise ValueError("Inconsistent body byte count")
 
@@ -127,9 +133,25 @@ def check_landings(results, events, speed, pipeline, variant):
 
     if variant == "stall":
         click = next(e["us"] for e in events if e["seekdiag"] == "begin" and e["gen"] == 3)
-        delayed = [e for e in events if e["seekdiag"] == "body" and e["part"] == "v18.cmfv"]
-        if not any(e["start"] < click < e["us"] for e in delayed):
-            raise ValueError("The second seek did not overlap an old fragment")
+        shown = next(e["us"] for e in events if e["seekdiag"] == "present" and e["gen"] == 3)
+        old = next(e["us"] for e in events if e["seekdiag"] == "fetch" and e["part"] == "v18.cmfv")
+        body = next(e for e in events if e["seekdiag"] == "body" and e["start"] == old)
+        if not (old < click < shown < body["us"] and body["complete"] == "false"
+                and 65536 <= body["bytes"] <= 131072):
+            raise ValueError("An old response delayed or continued past the new landing")
+
+    if variant == "indexed":
+        for gen in (4, 6):
+            # 180 s needs v30 and the adjacent AAC overlap in slot 31.
+            # Permit the opening and a single following prefetch, but
+            # reject a scan or duplicate downloads for the landing.
+            point = results[gen]
+            if (not set(point["misses"]) <= {0, 30, 31, 32}
+                    or len(set(point["parts"])) != len(point["parts"])
+                    or point["to_present_bytes"] > 8*1024*1024):
+                raise ValueError(f"Generation {gen} scanned or re-fetched HLS groups")
+        if results[7]["to_present_bytes"] > 2*1024*1024:
+            raise ValueError("An immediate warm seek re-opened both tracks")
 
 
 def trial(exe, folder, logs, speed, mode, variant):

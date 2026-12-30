@@ -86,13 +86,13 @@ priv struct MediaChunk {
     manifest:bool=false
 }
 priv service Fragments {
-    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure}
+    fn fetch(resource:delivery.Resource,range:str,view:u64) -> MediaChunk fails {browse.Failure}
 }
 
 priv fn obtain(mut t:delivery.Routes,q:delivery.Read) -> MediaChunk needs {Fragments} fails {browse.Failure} {
     if q.index>=t.items.len() || t.items[q.index].key_only {fail .Invalid}
     let resource=t.items[q.index].clone()
-    let chunk=Fragments.fetch(resource,q.range)?
+    let chunk=Fragments.fetch(resource,q.range,q.view)?
     if delivery.playlist(resource) || chunk.manifest {
         if chunk.range!="" {fail .Invalid}
         let text=std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move chunk.data)) ?? fail .Invalid

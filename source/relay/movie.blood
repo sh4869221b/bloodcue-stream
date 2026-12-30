@@ -31,11 +31,11 @@ priv fn playlist_text(mut t:delivery.Routes,index:u64) -> str needs {Fragments} 
     std.bytes.Bytes.into_str(std.bytes.Bytes.from_vec(move chunk.data)) ?? fail .Invalid
 }
 
-priv fn media_part(t:delivery.Routes,mut keys:IdentityKeys,index:u64,protection:delivery.Protection,video_slot:u64,mut trace:RelayTrace) -> Vec<u8>
+priv fn media_part(t:delivery.Routes,mut keys:IdentityKeys,index:u64,protection:delivery.Protection,video_slot:u64,view:u64,mut trace:RelayTrace) -> Vec<u8>
     needs {Fragments,Win,Cng} fails {browse.Failure}
 {
     if index==0 || index>=t.items.len() || t.items[index].key_only || delivery.playlist(t.items[index]) {fail .Invalid}
-    let chunk=Fragments.fetch(t.items[index],"")?
+    let chunk=Fragments.fetch(t.items[index],"",view)?
     if chunk.manifest || chunk.range!="" || chunk.data.len()==0 {fail .Invalid}
     match protection {
         .Clear => move chunk.data
@@ -73,10 +73,10 @@ priv fn load_movie(mut t:delivery.Routes,mut keys:IdentityKeys,mut trace:RelayTr
         log("relaydiag=rendition video_parts=${video.parts.len()} audio_parts=${audio.parts.len()} video_us=${video.duration} audio_us=${audio.duration} first_us=${video.parts[0].duration}")
     }
     trace.phase=.VideoInit
-    let init=media_part(t,mut keys,video.init,video.init_protection,0,mut trace)?
+    let init=media_part(t,mut keys,video.init,video.init_protection,0,0,mut trace)?
     trace.video=init.len()
     trace.phase=.AudioInit
-    let separate=if audio.init==0 {Vec.new<u8>()} else {media_part(t,mut keys,audio.init,audio.init_protection,0,mut trace)?}
+    let separate=if audio.init==0 {Vec.new<u8>()} else {media_part(t,mut keys,audio.init,audio.init_protection,0,0,mut trace)?}
     trace.audio=separate.len()
     if trace.enabled {log("relaydiag=init video=${trace.video} audio=${trace.audio}")}
     let timing=delivery.MovieTiming {}
@@ -90,7 +90,7 @@ priv fn load_movie(mut t:delivery.Routes,mut keys:IdentityKeys,mut trace:RelayTr
     }
 }
 
-priv fn load_window(t:delivery.Routes,mut m:delivery.Movie,index:u64,mut clocks:Vec<delivery.TrackClock>,
+priv fn load_window(t:delivery.Routes,mut m:delivery.Movie,index:u64,view:u64,mut clocks:Vec<delivery.TrackClock>,
                     mut keys:IdentityKeys,mut trace:RelayTrace) -> Window needs {Fragments,Win,Cng} fails {browse.Failure} {
     trace=RelayTrace {enabled:trace.enabled,phase:.Range,group:index}
     if index>=m.groups.len() {fail .Invalid}
@@ -107,7 +107,7 @@ priv fn load_window(t:delivery.Routes,mut m:delivery.Movie,index:u64,mut clocks:
     let first=(index+group.first)*512+1
     let slot=if group.first<group.end {group.size} else {0u64}
     trace.phase=.VideoRead
-    let video=media_part(t,mut keys,group.video,group.protection,slot,mut trace)?
+    let video=media_part(t,mut keys,group.video,group.protection,slot,view,mut trace)?
     trace.video=video.len()
     let mapped=if m.audio_id==0 {0u64} else {1u64}
     trace.phase=.Capacity
@@ -116,7 +116,7 @@ priv fn load_window(t:delivery.Routes,mut m:delivery.Movie,index:u64,mut clocks:
     let .Some(data)=delivery.video_fragment(move video,m.video_id,mapped,first) else {fail .Invalid}
     for j in group.first..group.end {
         trace.phase=.AudioRead
-        let audio=media_part(t,mut keys,m.audio[j].index,m.audio[j].protection,0,mut trace)?
+        let audio=media_part(t,mut keys,m.audio[j].index,m.audio[j].protection,0,view,mut trace)?
         trace.audio+=audio.len()
         trace.phase=.Capacity
         if data.len()+audio.len()>limit {fail .Invalid}
@@ -153,7 +153,7 @@ priv fn window_index(t:delivery.Routes,mut relay:MovieRelay,index:u64,request:Wi
         log("seekdiag=window us=${std.perf.now_ns()/1000} id=${request.id} view=${request.view} index=${request.indexing} group=$index offset=${request.offset} hit=${i<relay.cache.len()} first=${group.first} end=${group.end}")
     }
     if i==relay.cache.len() {
-        let fresh=load_window(t,mut relay.layout,index,mut relay.clocks,mut relay.keys,mut relay.trace)?
+        let fresh=load_window(t,mut relay.layout,index,request.view,mut relay.clocks,mut relay.keys,mut relay.trace)?
         let bound=std.num.max(1u64,std.num.min(4u64,67108864u64/relay.layout.max_slot))
         if i<bound {relay.cache.push(move fresh)}
         else {i-=1;relay.cache[i]=move fresh}
@@ -176,7 +176,7 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
         if relay.observe {
             log("seekdiag=window us=${std.perf.now_ns()/1000} id=${relay.serial} view=0 index=false group=0 offset=0 hit=false first=0 end=${layout.groups[0].end}")
         }
-        let first=load_window(t,mut layout,0,mut clocks,mut relay.keys,mut relay.trace)?
+        let first=load_window(t,mut layout,0,0,mut clocks,mut relay.keys,mut relay.trace)?
         let track=if layout.audio_id!=0 {1u64} else {layout.video_id}
         if point_of(layout,first,track) is .Some(picture) && point_of(layout,first,layout.sound) is .Some(sound) {
             relay.opening=.Some(Landing {picture,sound})
@@ -197,8 +197,16 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
     while pos<relay.clients.len() && relay.clients[pos].peer!=BAD_HANDLE {pos+=1}
     if pos>=16 && !q.head {fail .Busy}
     let view=q.view
-    if !q.head && view!=relay.live.id && view!=relay.offer.id {
-        relay.offer=build_view(t,mut relay)?
+    if view!=relay.live.id {
+        if view==relay.offer.id && relay.offer.failure is .Some(reason) {fail reason}
+        if !q.head && view!=relay.offer.id {
+            // MF may open several connections for the same attempted
+            // seek. Never repeat an unsuccessful fetch on their behalf.
+            relay.offer=try {build_view(t,mut relay)?} catch {e=>{
+                relay.offer=MovieView {id:view,failure:.Some(e)}
+                fail e
+            }}
+        }
     }
     let status=if q.range=="" {"200 OK"} else {"206 Partial Content"}
     let slice=if q.range=="" {""} else {"Content-Range: bytes ${span.start}-${span.end-1}/$size\r\n"}
@@ -319,6 +327,9 @@ priv fn pump_clients(fd:u64,t:delivery.Routes,mut relay:MovieRelay,cancel:u64,no
                 if piece_sent.complete && piece_sent.count!=0 && client.position<client.end {continue}
                 end=if client.position==client.end {.Complete} else if cancelled(cancel) {.Stopped} else {.Write}
             } else if result is .Err(e) {
+                // A pending view takes priority. Keep the exact position
+                // of the old transfer until the UI commits or rolls back.
+                if e==.Cancelled && !cancelled(cancel) {return .Continue}
                 // Headers are already committed. No second HTTP response.
                 relay_failure(relay.trace,e,.Some(client))
                 end=.Failed

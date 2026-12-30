@@ -108,6 +108,8 @@ jobs:
         run: bloodcue-core/tools/ci-toolchain.sh
       - name: Explore delivery properties and compare VM and native release cases
         run: python3 -u bloodcue-core/tools/portable.py delivery
+      - name: Check seek trace accounting for overlapping and cancelled requests
+        run: python3 tests/hls_seek_test.py -v
       - name: Prepare FFmpeg and OpenSSL for synthetic HLS fixtures
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v openssl >/dev/null; then
