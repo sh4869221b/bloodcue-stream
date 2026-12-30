@@ -74,6 +74,12 @@ python tests/hls_seek.py --probe-sha $probeHash --manifest-sha $manifestHash --r
 
 再試行時は `--logs dist/seek-logs-2` のように未使用のディレクトリを指定します。`--renderer D3D11 --speed 2 --case stall` のように条件を絞れます。`D3D12Native` を指定しても、対応アダプターがない場合はフォールバックになります。実際の経路を `pipeline=` と `renderer=`、`error=` の行で確認します。
 
+対応実機で DX12 の実行を必須にする場合は以下を使います。ソフトウェア復号やフォールバックは失敗とします。DX12 では各操作の移動先、復号順、表示時刻、最初に出したフレームの番号を照合します。
+
+~~~powershell
+python tests/hls_seek.py --probe-sha $probeHash --manifest-sha $manifestHash --renderer D3D12Native --require-hardware --case indexed --logs dist/seek-dx12
+~~~
+
 ## 記録の読み方
 
 - `*.log` に単調時計の µs、操作番号 `gen`、リレー世代 `view`、接続番号 `id`、Range の始端・終端、キャッシュ、読み取り開始・終了、表示、音声を残します。Range の終端は含みません。`position_ms` はリーダーの準備と位置設定、`prime_ms` は音声と映像を再生可能にする処理です。`audio_prime_ms` と `picture_prime_ms` には各段階で発生した読み取り待ちも含まれます。

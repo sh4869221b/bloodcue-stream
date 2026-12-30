@@ -202,7 +202,7 @@ def check_landings(results, events, speed, pipeline, variant):
             raise ValueError("An immediate warm seek re-opened both tracks")
 
 
-def trial(exe, folder, logs, speed, mode, variant):
+def trial(exe, folder, logs, speed, mode, variant, require_hardware):
     label = f"{mode}-{speed}x-{variant}"
     delay = 1.2 if variant == "stall" else 0
     refuse = variant == "refusal"
@@ -235,7 +235,12 @@ def trial(exe, folder, logs, speed, mode, variant):
     check_reads(events, requests)
     if refuse and [req["status"] for req in requests if "status" in req] != [429, 403]:
         raise ValueError("A failed fragment was retried or skipped")
-    _, pipeline = renderer.pipeline_details(rows, mode, check_native=True)
+    _, pipeline = renderer.pipeline_details(rows, mode, check_native=not require_hardware,
+                                            require_hardware=require_hardware)
+    if pipeline["pipeline"] == renderer.NATIVE:
+        targets = {e["gen"]: e["target"] for e in events if e["seekdiag"] == "begin"}
+        accepted = [targets[e["gen"]] for e in events if e["seekdiag"] == "primed"]
+        renderer.native_seeks(rows, targets=accepted)
     check_landings(results, events, speed, pipeline, variant)
     if not any(r.get("engine") == "synthetic-pcm-clock" for r in rows):
         raise RuntimeError("Missing the independent audio clock")
@@ -247,6 +252,8 @@ def main():
     parser.add_argument("--manifest-sha", required=True)
     parser.add_argument("--logs", type=Path, default=ROOT / "dist/seek-logs")
     parser.add_argument("--renderer", choices=("D3D11", "D3D12Native"))
+    parser.add_argument("--require-hardware", action="store_true",
+                        help="Reject software video and any renderer fallback on a physical machine")
     parser.add_argument("--speed", choices=(1, 2), type=int)
     parser.add_argument("--case", choices=("plain", "indexed", "stall", "refusal"))
     parser.add_argument("--runs", type=int, choices=range(1, 6), default=1)
@@ -274,7 +281,7 @@ def main():
             for speed in speeds:
                 for variant in [args.case] if args.case else variants:
                     try:
-                        trial(exe, folder, logs, speed, mode, variant)
+                        trial(exe, folder, logs, speed, mode, variant, args.require_hardware)
                     except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
                         print(exc, flush=True)
                         failures.append(f"{run}-{mode}-{speed}-{variant}")
