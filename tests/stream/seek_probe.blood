@@ -26,10 +26,11 @@ priv fn seek_body(session:HttpSession,port:u16,name:str) -> Vec<u8> needs {Win} 
         let n:[u32;1]=[0]
         if Win.read(req,mut data[used..used+size],size.to_u32(),mut n)==0 {fail native_http_failure(.Read)}
         if n[0]==0 {break}
+        let before=used
         used+=n[0].to_u64()
         log("seekdiag=read us=${std.perf.now_ns()/1000} start=$stamp bytes=${n[0]}")
         if used>length {fail .Truncated}
-        if name=="v17.cmfv" && used==65536 {
+        if name=="v18.cmfv" && before<65536 && used>=65536 {
             let event=fragment_started()
             if event!=0 {let _=Win.signal(event);let _=Win.shut(event)}
         }
@@ -77,6 +78,18 @@ priv fn picture_marker(v:Video) -> u64 {
     result
 }
 
+// Inspect the very first submitted hop before the next player step.
+// The ordinary PCM probe reports the strongest hop in the whole queue.
+priv fn first_tone(a:Audio) -> u64 needs {Win,std.Unsafe} {
+    if a.master!=0 || a.voice==0 || a.rate!=48000 || a.align!=2 || a.count==0 ||
+       a.head!=0 || a.buffers[0]==0 || a.submitted<a.fmt.hop || a.capacities[0]<2*a.fmt.hop {return 0}
+    let scratch=Win.alloc(64,41*8)
+    if scratch==0 {return 0}
+    defer {let _=Win.free(scratch)}
+    pcm_tone(scratch,a.buffers[0],a.fmt.hop)
+    std.ffi.Ptr.from_raw<u64>(scratch).read_at(7)
+}
+
 // Exercise the same seek bar, capture, release and player step as the
 // application. Compare against the actual slider time after pixel rounding.
 priv fn seek_point(mut app:App,gen:u64,second:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
@@ -93,13 +106,16 @@ priv fn seek_point(mut app:App,gen:u64,second:u64) -> bool needs {Win,Callbacks,
     let before=app.p.stats.presents
     let decoded=app.p.v.decoded
     let rate:u64=app.p.t.speed
+    app.p.a.reads=ReadCost {clock:app.p.a.reads.clock}
+    app.p.v.reads=ReadCost {clock:app.p.v.reads.clock}
     let start=std.perf.now_ns()
     log("seekdiag=begin us=${start/1000} gen=$gen second=$second target=$target from=$from rate=$rate")
     pointer_up(mut app)
     let ready=std.perf.now_ns()
     let video=app.p.v.pts
     let marker=picture_marker(app.p.v)
-    log("seekdiag=primed us=${ready/1000} gen=$gen video=$video marker=$marker media=${app.p.t.media} base=${app.p.a.base} queued=${app.p.a.count} decoded=${app.p.v.decoded-decoded} epoch=${app.p.a.epochs}")
+    report_reads(app.p.a.reads,app.p.v.reads)
+    log("seekdiag=primed us=${ready/1000} gen=$gen video=$video marker=$marker hz=${first_tone(app.p.a)} media=${app.p.t.media} base=${app.p.a.base} queued=${app.p.a.count} decoded=${app.p.v.decoded-decoded} epoch=${app.p.a.epochs} comment=${app.p.stats.comment_ms}")
     if !app.p.audio_ok || app.p.a.master!=0 || app.p.a.voice==0 || app.p.a.epochs!=epoch+1 ||
        app.p.t.source!=.Voice || app.p.t.state!=.Playing || app.p.t.media!=target || !app.p.v.ready {return false}
     while app.p.stats.presents==before {
@@ -121,12 +137,21 @@ priv fn seek_trial(mut app:App) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if !wait_playing(mut app) || !advance_test(mut app,500) || !hls_source_test(app) ||
         app.p.t.length!=216*bloodcue.SECOND || app.p.a.master!=0 {return 116u8}
     if env("BLOODCUE_COMPARE")=="plain" {app.p.views=SeekViews {}}
+    let delayed=env("BLOODCUE_COMPARE")=="stall"
     let gen=0u64
-    for second in [10u64,22,10,180,10,180,180,96,168] {
+    let destinations:Vec<u64>=if delayed {[10u64,96,168,96]} else {[10u64,22,10,180,10,180,180,96,168]}
+    for second in destinations {
         gen+=1
-        if second==168 && env("BLOODCUE_COMPARE")=="stall" {
-            let arrived=Win.wait(arrival,600)==0
+        if second==168 && delayed {
+            // The 96s landing itself uses v16 and v17. Let the real MF
+            // readers prefetch the next cut, then click during its body.
+            let start=Win.ticks()
+            while Win.wait(arrival,0)!=0 && Win.ticks()-start<9500 {
+                if !advance_test(mut app,15) {return 118u8}
+            }
+            let arrived=Win.wait(arrival,0)==0
             log("seekdiag=stall us=${std.perf.now_ns()/1000} arrived=$arrived")
+            if !arrived {return 119u8}
         }
         if !seek_point(mut app,gen,second) {return 117u8}
     }

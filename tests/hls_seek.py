@@ -44,6 +44,13 @@ def report(trace, label):
     begins = [r for r in events if r["seekdiag"] == "begin"]
     parts = {r["us"]: r["part"] for r in events if r["seekdiag"] == "fetch"}
     listeners = {r["id"]: r["us"] for r in events if r["seekdiag"] == "listen"}
+    owners = {}
+    owner = 0
+    for r in events:
+        if r["seekdiag"] == "window":
+            owner = r["id"]
+        if r["seekdiag"] == "fetch":
+            owners[r["us"]] = listeners.get(owner, r["us"])
     seen = Counter()
     results = []
     for i, begin in enumerate([dict(us=0, gen=0, second=0)] + begins):
@@ -56,24 +63,32 @@ def report(trace, label):
 
         reads = select("read")
         fetches = [r["part"] for r in select("fetch")]
+        repeats = []
+        for part in fetches:
+            if seen[part]:
+                repeats.append(part)
+            seen[part] += 1
         totals = Counter()
         for r in reads:
             totals[parts[r["start"]]] += r["bytes"]
         windows = select("window")
         accepts = [r["us"] - listeners[r["id"]] for r in select("accept")]
-        point = dict(gen=i, second=begin["second"], bytes=sum(totals.values()),
+        point = dict(gen=i, second=begin["second"], bytes=sum(totals.values()), received=dict(totals),
                      old_bytes=sum(r["bytes"] for r in reads if r["start"] < start),
-                     parts=fetches, repeats=[p for p in fetches if seen[p]],
+                     previous_connection_bytes=sum(r["bytes"] for r in reads if owners[r["start"]] < start),
+                     parts=fetches, repeats=repeats,
                      hits=[r["group"] for r in windows if r["hit"] == "true"],
                      misses=[r["group"] for r in windows if r["hit"] == "false"],
                      ranges=[[r["id"], r["start"], r["end"]] for r in select("range")],
+                     first_listener_us=min((r["us"]-start for r in select("listen")),default=None),
                      accept_us=max(accepts, default=0))
-        seen.update(fetches)
         if i and select("present"):
             shown = select("present")[0]
             ready = select("primed")[0]
+            finished = [r["us"] for r in select("body") if r["us"] <= ready["us"]]
             point.update(target_ms=begin["target"]/10000, video_ms=ready["video"]/10000,
-                         marker=ready["marker"], hz=shown["hz"], decoded=ready["decoded"],
+                         marker=ready["marker"], first_hz=ready.get("hz"), hz=shown["hz"],
+                         decoded=ready["decoded"], after_body_ms=(ready["us"]-max(finished,default=start))/1000,
                          ready_ms=(ready["us"]-start)/1000, present_ms=(shown["us"]-start)/1000,
                          audio_ms=(shown["audio_us"]-start)/1000,
                          to_present_bytes=sum(r["bytes"] for r in reads if r["us"] <= shown["us"]))
@@ -81,14 +96,46 @@ def report(trace, label):
                 progress = select("progress")[0]
                 point.update(av_ms=(progress["audio"]-progress["video"])/10000,
                              underruns=progress["underruns"])
-        print(label, json.dumps(point, separators=(",", ":")), flush=True)
+        brief = {k: len(v) if isinstance(v, (list,dict)) else v for k,v in point.items()}
+        print(label, json.dumps(brief, separators=(",", ":")), flush=True)
         results.append(point)
     return results, events
 
 
+def check_landings(results, events, speed, pipeline, variant):
+    """Check the actual rounded slider target and the samples that were presented."""
+    for r in results[1:]:
+        gen = r["gen"]
+        grouped = {e["seekdiag"]: e for e in events if e.get("gen") == gen}
+        begin, primed, shown, progress = [grouped[k] for k in ("begin","primed","present","progress")]
+        target = begin["target"]
+        marker = target // 60_000_000
+        hz = 500 + 50*marker
+        if (begin["rate"] != speed*100 or abs(target/1e7 - r["second"]) >= 1
+                or primed["media"] != target or primed["base"] != target
+                or primed["comment"] != target//10000 or primed["queued"] == 0
+                or not 0 <= target - primed["video"] <= 1_000_000
+                or abs(target - shown["video"]) > 1_000_000):
+            raise ValueError(f"Generation {gen} missed its picture or clock")
+        if pipeline["convert"] == "CPU" and (primed["marker"] != marker or shown["marker"] != marker):
+            raise ValueError(f"Generation {gen} showed another cut")
+        if (abs(primed["hz"]-hz) > 15 or abs(shown["hz"]-hz) > 15
+                or not begin["us"] <= shown["audio_us"] <= progress["us"]
+                or progress["audio"] <= target or progress["video"] <= primed["video"]
+                or abs(r["av_ms"]) > 100 or progress["queued"] == 0):
+            raise ValueError(f"Generation {gen} has stale PCM, a stopped reader, or A/V drift")
+
+    if variant == "stall":
+        click = next(e["us"] for e in events if e["seekdiag"] == "begin" and e["gen"] == 3)
+        delayed = [e for e in events if e["seekdiag"] == "body" and e["part"] == "v18.cmfv"]
+        if not any(e["start"] < click < e["us"] for e in delayed):
+            raise ValueError("The second seek did not overlap an old fragment")
+
+
 def trial(exe, folder, logs, speed, mode, variant):
     label = f"{mode}-{speed}x-{variant}"
-    with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-") as root, origin(folder) as (port, requests):
+    delay = 1.2 if variant == "stall" else 0
+    with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-") as root, origin(folder, delay=delay) as (port, requests):
         profile = Path(root)
         daily.profile(profile, "Stream", renderer=mode)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
@@ -101,7 +148,8 @@ def trial(exe, folder, logs, speed, mode, variant):
     rows = [daily.fields(s) for s in trace]
     kept = [s for s in trace if s.startswith(("seekdiag=", "relaydiag=", "engine=", "contract=",
                                              "renderer=", "pipeline=", "error=", "video=", "display=",
-                                             "event=seek ", "event=avc_seek ", "event=tick ", "event=stream_seek "))]
+                                             "event=seek ", "event=avc_seek ", "event=tick ", "event=stream_seek ",
+                                             "cost=decoder "))]
     (logs / f"{label}.log").write_text("\n".join(kept) + "\n", encoding="utf-8")
     (logs / f"{label}-origin.json").write_text(json.dumps(requests, indent=2) + "\n")
     for line in kept:
@@ -109,10 +157,11 @@ def trial(exe, folder, logs, speed, mode, variant):
             print(label, line, flush=True)
     results, events = report(kept, label)
     (logs / f"{label}.json").write_text(json.dumps(results, indent=2) + "\n")
-    if proc.returncode or "contract=hls-seek" not in trace or len(results) != 10:
+    if proc.returncode or "contract=hls-seek" not in trace or len(results) != (5 if delay else 10):
         raise RuntimeError(f"Seek trial {label} exited with {proc.returncode}")
     check_reads(events, requests)
-    renderer.pipeline_details(rows, mode, check_native=True)
+    _, pipeline = renderer.pipeline_details(rows, mode, check_native=True)
+    check_landings(results, events, speed, pipeline, variant)
     if not any(r.get("engine") == "synthetic-pcm-clock" for r in rows):
         raise RuntimeError("Missing the independent audio clock")
 
@@ -134,7 +183,7 @@ def main():
     shutil.copyfile(ROOT / "bloodcue-core/testdata/sync.mp4", exe.parent / "sync.mp4")
     failures = []
     for mode, speed, variant in [(m, n, v) for m in ("D3D11","D3D12Native") for n in (1,2)
-                                 for v in (("plain","indexed") if m == "D3D11" else ("indexed",))]:
+                                 for v in (("plain","indexed","stall") if m == "D3D11" else ("indexed",))]:
         try:
             trial(exe, folder, args.logs, speed, mode, variant)
         except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:

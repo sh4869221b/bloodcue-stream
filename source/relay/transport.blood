@@ -121,6 +121,7 @@ priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay)
     let .Some(header)=receive_header(conn) else {return}
     let .Some(q)=delivery.authorize(t,header) else {reject_read(conn,cancel,"404 Not Found");return}
     if q.movie {
+        if !valid_view(relay.state,q.view) {reject_read(conn,cancel,"404 Not Found");return}
         let result=try begin_movie(conn,cancel,mut t,mut relay,q)
         if result is .Ok(queued) {transferred=queued;return}
         if result is .Err(e) {

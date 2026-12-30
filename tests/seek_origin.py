@@ -95,7 +95,7 @@ def generate(folder):
 
 
 @contextmanager
-def origin(folder):
+def origin(folder, *, delay=0):
     names = set(json.loads((folder / "manifest.json").read_bytes()))
     requests = []
 
@@ -124,12 +124,14 @@ def origin(folder):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Content-Type", "application/octet-stream")
             self.end_headers()
-            # One delayed response, after the first bytes are in flight.
             # This is a server-side count, never used as received bytes.
             try:
                 for i in range(0, len(data), 65536):
                     if i == 0:
                         time.sleep(.012)
+                    elif name == "v18.cmfv" and i == 65536 and delay:
+                        entry["pause_s"] = delay
+                        time.sleep(delay)
                     elif i % 262144 == 0:
                         time.sleep(.006)
                     chunk = data[i:i+65536]

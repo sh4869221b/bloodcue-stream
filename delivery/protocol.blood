@@ -1,6 +1,6 @@
 namespace delivery
 
-pub struct Read { index:u64, head:bool, range:str, movie:bool=false, at:u64=0 }
+pub struct Read { index:u64, head:bool, range:str, movie:bool=false, view:u64=0 }
 priv fn decimal(s:str) -> Option<u64> {
     if s=="" || s.len()>18 || !bloodcue.digits(s) {return .None}
     .Some(std.text.parse_u64(s) ?? return .None)
@@ -33,12 +33,12 @@ pub fn authorize(t:Routes,header:str) -> Option<Read> {
         (req[2]!="HTTP/1.1" && req[2]!="HTTP/1.0") || !req[1].starts_with(t.prefix) {return .None}
     let path=req[1].clone()
     // Only a view of the existing private movie. No other route can
-    // carry a position, and no query is passed to a delivery server.
+    // carry a view ID, and no query is passed to a delivery server.
     let stamp=0u64
-    let start="${target(t,0)}?at="
+    let start="${target(t,0)}?view="
     if path.starts_with(start) {
         stamp=decimal(path[start.len()..path.len()].clone())?
-        if stamp==0 || stamp>864000000000 || path!="$start$stamp" {return .None}
+        if stamp==0 || stamp>0xffffffff || path!="$start$stamp" {return .None}
         path=target(t,0)
     }
     let original=path=="${t.prefix}index.m3u8"
@@ -77,7 +77,7 @@ pub fn authorize(t:Routes,header:str) -> Option<Read> {
     // playlist route keeps the original HLS response and range policy.
     let movie=idx==0 && !original
     if !movie && playlist(t.items[idx]) {range=""}
-    .Some(Read {index:idx,head:req[0]=="HEAD",range,movie,at:stamp})
+    .Some(Read {index:idx,head:req[0]=="HEAD",range,movie,view:stamp})
 }
 
 /// An nvapi response cannot set host-only cookies on delivery.domand.
