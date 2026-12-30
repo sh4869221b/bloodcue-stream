@@ -85,11 +85,22 @@ def short_response(base, cut, total, partial):
     return f"local={status} expected={expected} sent={sent} group=1 "
 
 
-def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
+def trial(exe, folder, *, old=False, trace=True, decode=False, fault="", padded=False):
     with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-") as d:
         root = Path(d)
         media = root / "mock-hls"
         shutil.copytree(folder, media)
+        if padded:
+            # A legal free box is not part of the relocated samples. It must
+            # not make group zero unreadable when its cache entry is evicted.
+            pad = 65536
+            with (media / "part0.m4s").open("ab") as out:
+                out.write(pad.to_bytes(4, "big") + b"free" + bytes(pad-8))
+            master = media / "index.m3u8"
+            duration = sum(float(d) for d in re.findall(r"#EXTINF:([\d.]+),",
+                           (media / "video.m3u8").read_text())[:2])
+            peak = math.ceil(sum((media / f"part{i}.m4s").stat().st_size for i in (0, 1)) * 8 / duration)
+            master.write_text(re.sub(r"BANDWIDTH=\d+", f"BANDWIDTH={peak}", master.read_text()))
         if fault == "variant":
             master = media / "index.m3u8"
             master.write_text(master.read_text().replace("BANDWIDTH=", "BANDWIDTH=bad"))
@@ -139,6 +150,9 @@ def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
                     start = sidx + int.from_bytes(prefix[sidx:sidx+4], "big")
                     lengths = [int.from_bytes(prefix[sidx+32+i*12:sidx+36+i*12], "big") for i in range(8)]
                     assert start + sum(lengths) + 65536 == total
+                    if padded:
+                        raw_length = (media / "part0.m4s").stat().st_size
+                        assert raw_length > lengths[0]
                     if fault == "body":
                         cuts = [short_response(base, start + lengths[0], total, partial)
                                 for partial in (False, True)]
@@ -153,6 +167,10 @@ def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
                         seq = expected.index(b"mfhd") + 8
                         expected[seq:seq+4] = (i * 512 + 1).to_bytes(4, "big")
                         assert body == expected
+                    if padded:
+                        code, repeated, check = get(base, base.path, headers={"Range": "bytes=0-65535"})
+                        assert code == 206 and check == prefix
+                        assert repeated["Content-Range"] == f"bytes 0-65535/{total}"
             finally:
                 if profile.is_dir():
                     (profile / "stop.txt").write_bytes(b"1")
@@ -184,6 +202,8 @@ def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
             assert len(sizes) == 1 and (int(sizes[0][0]) < int(sizes[0][1])) == high
             assert "relaydiag=response local=206" in lines
             assert "relaydiag=close phase=body local=206 expected=512 sent=512 reason=complete" in lines
+        if padded:
+            print(f"cold-seek=ok raw={raw_length} slot={lengths[0]}")
         print(f"old={old} fixture={folder.name} trace={trace} fault={fault or 'none'} local={status}")
 
 
@@ -204,5 +224,6 @@ if __name__ == "__main__":
             trial(args.exe, fixture)
             trial(args.exe, fixture, decode=True)
         trial(args.exe, fixture, trace=False)
+        trial(args.exe, fixture, padded=True)
         for failure in ("variant", "parse-video-init", "video-fragment", "403", "429", "body"):
             trial(args.exe, fixture, fault=failure)

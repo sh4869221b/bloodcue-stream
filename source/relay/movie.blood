@@ -84,7 +84,10 @@ priv fn load_window(t:delivery.Routes,mut m:delivery.Movie,index:u64,mut clocks:
     trace.slot=group.size
     // An uncached seek back to zero must use the already published layout.
     let opening=index==0 && clocks.len()==0
-    let limit=if opening {delivery.SLOT_LIMIT} else {group.size}
+    // The first group's source can include discarded styp, sidx or free
+    // boxes. Use the same input limit on a cold seek. Only the mapped
+    // samples and padding must fit the already published slot.
+    let limit=if index==0 {delivery.SLOT_LIMIT} else {group.size}
     // Up to 1024 top-level boxes give at most 512 pairs per resource.
     // Sequence numbers must increase even after a seek to an uncached group.
     let first=(index+group.first)*512+1
