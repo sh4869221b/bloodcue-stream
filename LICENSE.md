@@ -2,4 +2,4 @@
 
 BloodCue の独自のソースコード、文書、ロゴとアイコンには、プロジェクト全体を対象とする利用許諾を設定していません。著作権は各権利者に帰属します。公開だけをもって第三者への再配布・改変を一律に許諾するものではありません。
 
-[出典と第三者ライセンス](NOTICES.md) に、適用される各著作物と利用条件を示しています。Blood の MIT ライセンスが BloodCue 全体に適用されることを意味しません。[固定した Core の利用条件](https://github.com/sh4869221b/bloodcue-core/blob/24c0d11e2f6e037fa778173452fdaf83b909154e/LICENSE.md) も参照してください。
+[出典と第三者ライセンス](NOTICES.md) に、適用される各著作物と利用条件を示しています。Blood の MIT ライセンスが BloodCue 全体に適用されることを意味しません。[固定した Core の利用条件](https://github.com/sh4869221b/bloodcue-core/blob/2d59df441cf618f7dd40ad02405eb10d775f4874/LICENSE.md) も参照してください。
