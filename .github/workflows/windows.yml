@@ -41,7 +41,7 @@ jobs:
         with:
           name: stream-seek-hls-${{ github.run_id }}-${{ github.run_attempt }}
           path: dist/seek-hls/
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
 
   seek:
@@ -71,7 +71,7 @@ jobs:
         env:
           PROBE: ${{ needs.build.outputs.probe }}
           MANIFEST: ${{ needs.seek-media.outputs.manifest }}
-        run: python tests/hls_seek.py --probe-sha $env:PROBE --manifest-sha $env:MANIFEST
+        run: python tests/hls_seek.py --probe-sha $env:PROBE --manifest-sha $env:MANIFEST --runs 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -200,7 +200,7 @@ jobs:
             dist/relay-fixtures/
             dist/daily-hls/identity/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: ${{ contains(github.event.pull_request.body, '[seek-diagnostics]') && 7 || 1 }}
 
   native:
     name: Stream Windows entry, shared controls and session tests

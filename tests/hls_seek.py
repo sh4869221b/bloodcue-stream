@@ -49,14 +49,16 @@ def report(trace, label):
                     key=lambda e: e["us"])
     begins = [r for r in events if r["seekdiag"] == "begin"]
     parts = {r["us"]: r["part"] for r in events if r["seekdiag"] == "fetch"}
+    bodies = {r["start"]: r for r in events if r["seekdiag"] == "body"}
     listeners = {r["id"]: r["us"] for r in events if r["seekdiag"] == "listen"}
+    costs = iter(daily.fields(s) for s in trace if s.startswith("event=stream_seek "))
     owners = {}
-    owner = 0
+    owner = {}
     for r in events:
         if r["seekdiag"] == "window":
-            owner = r["id"]
+            owner = r
         if r["seekdiag"] == "fetch":
-            owners[r["us"]] = listeners.get(owner, r["us"])
+            owners[r["us"]] = owner
     seen = Counter()
     results = []
     for i, begin in enumerate([dict(us=0, gen=0, second=0)] + begins):
@@ -69,6 +71,17 @@ def report(trace, label):
 
         reads = select("read")
         fetches = [r["part"] for r in select("fetch")]
+        transfers = []
+        for event in select("fetch"):
+            stamp, part = event["us"], event["part"]
+            body = bodies.get(stamp, {})
+            owner = owners[stamp]
+            sample = re.fullmatch(r"([va])(\d+)\.cmf[va]", part)
+            transfers.append(dict(part=part, id=owner.get("id"), view=owner.get("view"),
+                                  group=owner.get("group") if sample else None,
+                                  track=sample[1] if sample else None, ordinal=int(sample[2]) if sample else None,
+                                  start_us=stamp, end_us=body.get("us"), response_bytes=body.get("bytes"),
+                                  complete=body.get("complete") == "true", detached=body.get("detached") == "true"))
         repeats = []
         for part in fetches:
             if seen[part]:
@@ -81,8 +94,9 @@ def report(trace, label):
         accepts = [r["us"] - listeners[r["id"]] for r in select("accept")]
         point = dict(gen=i, second=begin["second"], bytes=sum(totals.values()), received=dict(totals),
                      old_bytes=sum(r["bytes"] for r in reads if r["start"] < start),
-                     previous_connection_bytes=sum(r["bytes"] for r in reads if owners[r["start"]] < start),
-                     parts=fetches, repeats=repeats,
+                     previous_connection_bytes=sum(r["bytes"] for r in reads
+                                                   if listeners.get(owners[r["start"]].get("id"), r["start"]) < start),
+                     parts=fetches, repeats=repeats, transfers=transfers,
                      hits=[r["group"] for r in windows if r["hit"] == "true"],
                      misses=[r["group"] for r in windows if r["hit"] == "false"],
                      ranges=[[r["id"], r["start"], r["end"]] for r in select("range")],
@@ -92,6 +106,12 @@ def report(trace, label):
             shown = select("present")[0]
             ready = select("primed")[0]
             finished = [r["us"] for r in select("body") if r["us"] <= ready["us"]]
+            cost = next(costs, None)
+            if cost:
+                if int(cost["target"]) != begin["target"] or cost["ready"] != "true":
+                    raise ValueError("Mismatched reader timing")
+                point.update(indexed=cost["indexed"] == "true", position_ms=int(cost["position_us"])/1000,
+                             prime_ms=int(cost["prime_us"])/1000)
             point.update(target_ms=begin["target"]/10000, video_ms=ready["video"]/10000,
                          marker=ready["marker"], first_hz=ready.get("hz"), hz=shown["hz"],
                          decoded=ready["decoded"], after_body_ms=(ready["us"]-max(finished,default=start))/1000,
@@ -102,6 +122,10 @@ def report(trace, label):
                 progress = select("progress")[0]
                 point.update(av_ms=(progress["audio"]-progress["video"])/10000,
                              underruns=progress["underruns"])
+            if select("continued"):
+                later = select("continued")[0]
+                point.update(continued_av_ms=(later["audio"]-later["video"])/10000,
+                             continued_underruns=later["underruns"])
         brief = {k: len(v) if isinstance(v, (list,dict)) else v for k,v in point.items()}
         print(label, json.dumps(brief, separators=(",", ":")), flush=True)
         results.append(point)
@@ -134,15 +158,22 @@ def check_landings(results, events, speed, pipeline, variant):
         if (abs(primed["hz"]-hz) > 15 or abs(shown["hz"]-hz) > 15
                 or not begin["us"] <= shown["audio_us"] <= progress["us"]
                 or progress["audio"] <= target or progress["video"] <= primed["video"]
-                or abs(r["av_ms"]) > 100 or progress["queued"] == 0):
+                or abs(r["av_ms"]) > 100 or progress["queued"] == 0 or progress["underruns"]):
             raise ValueError(f"Generation {gen} has stale PCM, a stopped reader, or A/V drift")
+        if gen == len(results) - 1:
+            later = grouped["continued"]
+            if (later["us"] <= progress["us"] or later["video"] <= progress["video"]
+                    or later["audio"] <= progress["audio"] or later["underruns"] or later["queued"] == 0
+                    or abs(r["continued_av_ms"]) > 100 or abs(later["hz"]-hz) > 15
+                    or (pipeline["convert"] == "CPU" and later["marker"] != marker)):
+                raise ValueError("Final playback stopped, drifted or used stale media")
 
     if variant == "stall":
         click = next(e["us"] for e in events if e["seekdiag"] == "begin" and e["gen"] == 3)
         shown = next(e["us"] for e in events if e["seekdiag"] == "present" and e["gen"] == 3)
         old = next(e["us"] for e in events if e["seekdiag"] == "fetch" and e["part"] == "v18.cmfv")
         body = next(e for e in events if e["seekdiag"] == "body" and e["start"] == old)
-        if not (old < click < shown < body["us"] and body["complete"] == "false"
+        if not (old < click < shown < body["us"] < later["us"] and body["complete"] == "false"
                 and 65536 <= body["bytes"] <= 131072):
             raise ValueError("An old response delayed or continued past the new landing")
 
@@ -152,11 +183,11 @@ def check_landings(results, events, speed, pipeline, variant):
             # Permit the opening and a single following prefetch, but
             # reject a scan or duplicate downloads for the landing.
             point = results[gen]
-            if (not set(point["misses"]) <= {0, 30, 31, 32}
+            if (not point["indexed"] or not set(point["misses"]) <= {0, 30, 31, 32}
                     or len(set(point["parts"])) != len(point["parts"])
                     or point["to_present_bytes"] > 8*1024*1024):
                 raise ValueError(f"Generation {gen} scanned or re-fetched HLS groups")
-        if results[7]["to_present_bytes"] > 2*1024*1024:
+        if results[7]["indexed"] or results[7]["to_present_bytes"] > 2*1024*1024:
             raise ValueError("An immediate warm seek re-opened both tracks")
 
 
@@ -203,6 +234,10 @@ def main():
     parser.add_argument("--probe-sha", required=True)
     parser.add_argument("--manifest-sha", required=True)
     parser.add_argument("--logs", type=Path, default=ROOT / "dist/seek-logs")
+    parser.add_argument("--renderer", choices=("D3D11", "D3D12Native"))
+    parser.add_argument("--speed", choices=(1, 2), type=int)
+    parser.add_argument("--case", choices=("plain", "indexed", "stall", "refusal"))
+    parser.add_argument("--runs", type=int, choices=range(1, 6), default=1)
     args = parser.parse_args()
     folder = ROOT / "dist/seek-hls"
     exe = ROOT / "dist/BloodCueStreamProbe.exe"
@@ -214,13 +249,23 @@ def main():
     args.logs.mkdir(parents=True)
     shutil.copyfile(ROOT / "bloodcue-core/testdata/sync.mp4", exe.parent / "sync.mp4")
     failures = []
-    for mode, speed, variant in [(m, n, v) for m in ("D3D11","D3D12Native") for n in (1,2)
-                                 for v in (("plain","indexed","stall","refusal") if m == "D3D11" else ("indexed",))]:
-        try:
-            trial(exe, folder, args.logs, speed, mode, variant)
-        except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
-            print(exc, flush=True)
-            failures.append(f"{mode}-{speed}-{variant}")
+    modes = [args.renderer] if args.renderer else ["D3D11", "D3D12Native"]
+    speeds = [args.speed] if args.speed else [1, 2]
+    for run in range(1, args.runs + 1):
+        print(f"Run {run}/{args.runs}", flush=True)
+        logs = args.logs
+        if args.runs > 1:
+            logs = args.logs / f"run-{run}"
+            logs.mkdir()
+        for mode in modes:
+            variants = ["plain", "indexed", "stall", "refusal"] if mode == "D3D11" else ["indexed"]
+            for speed in speeds:
+                for variant in [args.case] if args.case else variants:
+                    try:
+                        trial(exe, folder, logs, speed, mode, variant)
+                    except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+                        print(exc, flush=True)
+                        failures.append(f"{run}-{mode}-{speed}-{variant}")
     if failures:
         raise RuntimeError("Failed trials " + ", ".join(failures))
 

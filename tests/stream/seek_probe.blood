@@ -165,6 +165,12 @@ priv fn seek_trial(mut app:App) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
         }
         if !seek_point(mut app,gen,second) {return 117u8}
     }
+    // Keep consuming samples after the delayed old read has returned.
+    // The last target in each sequence has at least one full GOP left.
+    if !advance_test(mut app,1250) || !hls_source_test(app) || !app.p.audio_ok ||
+        !app.p.a.running || app.p.a.voice==0 || app.p.t.state!=.Playing {return 120u8}
+    let sink=std.ffi.Ptr.from_raw<u64>(app.p.a.voice)
+    log("seekdiag=continued us=${std.perf.now_ns()/1000} gen=$gen audio=${audio_time(app.p.a)} video=${app.p.v.pts} marker=${picture_marker(app.p.v)} hz=${sink.read_at(7)} queued=${app.p.a.count} underruns=${app.p.a.underruns}")
     log("contract=hls-seek")
     0u8
 }

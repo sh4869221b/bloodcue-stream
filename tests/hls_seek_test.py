@@ -42,6 +42,10 @@ seekdiag=progress us=40 gen=1 audio=1801000000 video=1800900000 underruns=0"""
         self.assertEqual(rows[1]["previous_connection_bytes"], 123)
         self.assertEqual(rows[1]["accept_us"], 7)
         self.assertEqual(rows[1]["repeats"], ["v30.cmfv"])
+        self.assertEqual(rows[0]["transfers"][0]["response_bytes"], 579)
+        self.assertTrue(rows[0]["transfers"][0]["detached"])
+        self.assertEqual(rows[1]["transfers"][0]["track"], "v")
+        self.assertEqual(rows[1]["transfers"][0]["ordinal"], 30)
         with self.assertRaises(ValueError):
             check_reads([r for r in events if r["us"] != 34], origin)
 
