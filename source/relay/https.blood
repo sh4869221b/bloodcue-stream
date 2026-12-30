@@ -13,7 +13,7 @@ priv enum MediaRequest {
 }
 @derive(Copy, Eq)
 priv enum MediaOperation { Grant, Media, Identity }
-priv enum MediaReply { Issued(Permit),Chunk(MediaChunk) }
+priv enum MediaReply { Issued(Permit),Chunk(MediaChunk),InvalidPermit }
 
 priv fn media_header(req:u64,kind:u32,mut index:[u32;1]) -> str needs {StreamNet} {
     let bytes=Vec.filled<u16>(16385,0)
@@ -122,11 +122,15 @@ priv fn permit_stream(q:PlayQuery,cancel:u64) -> Permit
     let raw=try {
         if login is .Some(proof) {authorized_get(session,.Read {route:r.clone(),stamp},proof)?}
         else {request_bytes(session,watch)?}
-    } catch {e=>fail watch_problem(e,login is .Some(_))}
+    } catch {e=>{relay_http_failure(.Watch,e);fail watch_problem(e,login is .Some(_))}}
     if login is .Some(_) && (browse.viewer_problem(raw,id) ?? .Some(.Invalid)) is .Some(issue) {fail issue}
     let .Some(right)=(delivery.access(raw,id,q.quality) ?? .None) else {fail .Unavailable}
     let query=MediaRequest.Grant {access:move right,id:id.clone(),login:login.clone()}
-    let reply=try {media_response(session,query)?} catch {e=>fail media_problem(e)}
+    let reply=try {media_response(session,query)?} catch {e=>{
+        relay_http_failure(.Grant,e)
+        fail media_problem(e)
+    }}
+    if reply is .InvalidPermit {fail .Refused}
     let .Issued(grant)=reply else {fail .Invalid}
     // Comment metadata is optional. A missing, invalid, or oversized
     // projection must never prevent authorized video and audio playback.
@@ -139,11 +143,18 @@ priv fn covers(prefix:str,path:str) -> bool {
         path.byte(prefix.len())=='/' || path.byte(prefix.len())=='?')
 }
 
+priv fn failed_fragment(resource:delivery.Resource,e:HttpFailure) -> browse.Failure needs {Win} {
+    let phase=if resource.key_only {RelayPhase.Identity}
+        else if delivery.playlist(resource) {RelayPhase.Manifest} else {RelayPhase.Media}
+    relay_http_failure(phase,e)
+    fragment_problem(e)
+}
+
 priv layer Fragments.Https(grant:Permit,session:HttpSession): Fragments needs {Win,StreamNet} {
     fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
         let bid=if resource.origin==.Delivery && covers(grant.scope,resource.path) {grant.bid.clone()} else {""}
         let query=MediaRequest.Fragment {resource:resource.clone(),range:range.clone(),bid}
-        let reply=try {media_response(session,query)?} catch {e=>fail fragment_problem(e)}
+        let reply=try {media_response(session,query)?} catch {e=>fail failed_fragment(resource,e)}
         let .Chunk(c)=reply else {fail .Invalid}
         move c
     }
@@ -160,7 +171,15 @@ priv fn stream_worker(block:u64) needs {Win,StreamNet,Cng,std.Unsafe} fails {bro
     let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
     let q=std.json.decode_bytes<PlayQuery>(input_copy(block)) ?? fail .Invalid
     if !browse.watch_id(q.id) || cancelled(cancel) {fail .Cancelled}
-    let grant=permit_stream(q,cancel)?
+    let trace=env("BLOOD_TRACE")=="1"
+    if trace {
+        let quality=match q.quality {.Auto=>"auto",.Economy=>"economy",.Highest=>"highest"}
+        log("relaydiag=start quality=$quality")
+    }
+    let grant=try {permit_stream(q,cancel)?} catch {e=>{
+        if trace {log("relaydiag=permit error=${relay_reason(e)}")}
+        fail e
+    }}
     let comments=grant.comments.take()
     // Keep one session for this permit only, separate from login/watch
     // traffic. Each request still sets its own host, scope and headers.

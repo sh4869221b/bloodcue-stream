@@ -107,6 +107,7 @@ pub struct Movie {
     video_id:u64=0
     audio_id:u64=0
     clocks:Vec<TrackClock>=[]
+    first_reference:u64=0
     max_slot:u64=0
     size:u64=0
 }
@@ -125,15 +126,26 @@ priv fn sap_flags(independent:bool) -> u64 {
 pub const TRAILER:u64=65536
 
 pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Option<Movie> {
+    .Some(prepare_movie(v,a,init,sound,bandwidth) ?? return .None)
+}
+
+@derive(Copy,Eq)
+pub enum MovieIssue {
+    Input,VideoInit,AudioInit,AudioClock,DurationMismatch,Duration,FileType,SeekPlan,Layout,ReferenceSize
+}
+
+/// Keep transport and UI error mapping outside the format parser.
+pub fn prepare_movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Movie fails {MovieIssue} {
     let split=a.init!=0
     if v.parts.len()==0 || v.parts.len()>65535 || v.duration==0 || v.duration>86400000000 ||
-        bandwidth>1000000000 || split!=(sound.len()>0) {return .None}
-    let header=parse_init(init,split,false)?
+        bandwidth>1000000000 || split!=(sound.len()>0) {fail .Input}
+    let header=parse_init(init,split,false) ?? fail .VideoInit
     let result=Movie {video_id:header.id}
     if split {
-        let h=parse_init(sound,true,true)?
-        if !normalize_audio(mut h.tracks,h.scale,header.scale) || a.parts.len()==0 ||
-            a.duration>v.duration+2000000 || v.duration>a.duration+2000000 {return .None}
+        let h=parse_init(sound,true,true) ?? fail .AudioInit
+        if !normalize_audio(mut h.tracks,h.scale,header.scale) {fail .AudioClock}
+        if a.parts.len()==0 ||
+            a.duration>v.duration+2000000 || v.duration>a.duration+2000000 {fail .DurationMismatch}
         result.audio_id=h.id
         for c in h.clocks {header.clocks.push(c)}
         header.tracks.push_bytes(h.tracks)
@@ -143,9 +155,9 @@ pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Opti
     }
     result.clocks=move header.clocks
     let duration=(v.duration/1000000)*header.scale+(v.duration%1000000*header.scale+500000)/1000000
-    if duration==0 {return .None}
+    if duration==0 {fail .Duration}
     if header.head[8]==0 {
-        if duration>0xffffffff {return .None}
+        if duration>0xffffffff {fail .Duration}
         put(mut header.head,24,duration)
     } else {
         header.head.put_u64_be(32,duration)
@@ -160,15 +172,17 @@ pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Opti
     let payload=header.head.clone()
     payload.push_bytes(header.tracks)
     atom(mut payload,"mvex",extensions)
-    result.prefix=box_copy(init,"ftyp")?
+    result.prefix=box_copy(init,"ftyp") ?? fail .FileType
     atom(mut result.prefix,"moov",payload)
-    let plan=seek_plan(v.parts,a.parts)?
-    result.max_slot=lay_out(mut plan,v.parts,a.parts,bandwidth)?
+    let plan=seek_plan(v.parts,a.parts) ?? fail .SeekPlan
+    result.max_slot=lay_out(mut plan,v.parts,a.parts,bandwidth) ?? fail .Layout
     result.groups=move plan.groups
     let index:Vec<u8>=[]
     for value in [0u64,if split {1u64} else {result.video_id},1000000,0,0,plan.spans.len()] {
         word(mut index,value)
     }
+    // Offset of the first 31-bit sidx referenced_size, after the box header.
+    result.first_reference=result.prefix.len()+8+index.len()
     let first=0u64
     let bytes=0u64
     for span in plan.spans {
@@ -176,14 +190,36 @@ pub fn movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64) -> Opti
         let size=group.offset+group.size-bytes
         first+=span.slots
         bytes+=size
-        if size>0x7fffffff {return .None}
+        if size>0x7fffffff {fail .ReferenceSize}
         word(mut index,size)
         word(mut index,span.duration)
         word(mut index,sap_flags(v.independent))
     }
     atom(mut result.prefix,"sidx",index)
     result.size=result.prefix.len()+bytes+TRAILER
-    .Some(move result)
+    move result
+}
+
+/// Only before the first response. A short opening GOP can exceed the
+/// estimate from BANDWIDTH even in a conforming VOD. The first group is
+/// already in memory, so adjust its slot once without fetching it again.
+/// One sidx reference may span several groups, including a longer AAC cut.
+pub fn fit_opening(mut m:Movie,used:u64) -> bool {
+    if m.groups.len()==0 || used==0 || used>SLOT_LIMIT-8 {return false}
+    let reserved=m.groups[0].size
+    if used+8<=reserved {return true}
+    let new_size=((used+8+65535)/65536)*65536
+    let delta=new_size-reserved
+    let at=m.first_reference
+    if at==0 || at>m.prefix.len() || m.prefix.len()-at<4 {return false}
+    let span=be(m.prefix,at)
+    if span<reserved || span>0x7fffffff-delta || m.size>std.u64.MAX-delta {return false}
+    put(mut m.prefix,at,span+delta)
+    m.groups[0].size=new_size
+    for i in 1..m.groups.len() {m.groups[i].offset+=delta}
+    m.max_slot=std.num.max(m.max_slot,new_size)
+    m.size+=delta
+    true
 }
 
 /// Only self-relative fragments can be relocated. Neither data offsets

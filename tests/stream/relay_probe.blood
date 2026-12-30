@@ -72,6 +72,13 @@ priv layer Fragments.Fixture(directory:str): Fragments needs {Win} {
     fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
         let .Some(name)=fixture_name(resource.path) else {fail .Invalid}
         if resource.key_only!=name.ends_with(".key") || (resource.key_only && range!="") {fail .Invalid}
+        if name=="index.m3u8" {
+            match env("BLOODCUE_FIXTURE_STATUS") {
+                "403"=>fail failed_fragment(resource,.Status(403))
+                "429"=>fail failed_fragment(resource,.Status(429))
+                _=>{}
+            }
+        }
         delay_fragment(name)
         let data=read_bytes(join_path(directory,name),4194304,.Local) ?? fail .Invalid
         fixture_range(data,range)?

@@ -82,6 +82,8 @@ test "staggered cuts never seek beyond the audio covering the destination" {
     }
 }
 
+pub const SLOT_LIMIT:u64=134217728
+
 /// BANDWIDTH is an aggregate rate. The longer of the video cut and
 /// the sum of audio intervals bounds both tracks at their combined rate.
 /// Reserve independently so one long AAC fragment does not inflate every
@@ -100,7 +102,7 @@ priv fn lay_out(mut plan:SeekPlan,video:[Part],audio:[Part],bandwidth:u64) -> Op
         }
         if video[i].duration==0 || video[i].duration>120000000 {return .None}
         let duration=std.num.max(video[i].duration,sound)
-        let reserve=std.num.min(134217728u64,rate*duration/4000000+262144)
+        let reserve=std.num.min(SLOT_LIMIT,rate*duration/4000000+262144)
         let size=((reserve+65535)/65536)*65536
         plan.groups[i].offset=offset
         plan.groups[i].size=size

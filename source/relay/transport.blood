@@ -111,7 +111,13 @@ priv fn serve_peer(fd:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRelay)
     if q.movie {
         let result=try begin_movie(conn,cancel,mut t,mut relay,q)
         if result is .Ok(queued) {transferred=queued;return}
-        if result is .Err(.Refused) {reject_read(conn,cancel,"403 Forbidden");fail .Refused}
+        if result is .Err(e) {
+            // MF can try another reader for the same URL. Never repeat a
+            // refused or throttled startup on the same playback permit.
+            if relay.layout.size==0 && (e==.Refused || e==.Busy) {relay.blocked=.Some(e)}
+            relay_failure(relay.trace,e,if e==.Refused {403u32} else {502u32})
+            if e==.Refused {reject_read(conn,cancel,"403 Forbidden");fail .Refused}
+        }
         reject_read(conn,cancel,"502 Bad Gateway")
         return
     }

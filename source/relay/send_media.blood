@@ -39,7 +39,11 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
     } else {absent_header(.Length,Win.last_error())?;.None}
     let body=read_content_since(session,req,request,length,started)?
     if post {
-        let .Some(grant)=read_permit(req,body) else {fail .Status(403)}
+        let .Some(grant)=read_permit(req,body) else {
+            if env("BLOOD_TRACE")=="1" {log("relaydiag=permit status=$status error=invalid-grant")}
+            return .InvalidPermit
+        }
+        if env("BLOOD_TRACE")=="1" {log("relaydiag=permit status=$status")}
         return .Issued(move grant)
     }
     let mime=resource_mime(single_header(req,1))

@@ -229,3 +229,43 @@ test "mixed timescales preserve edited track offsets when fragments are revisite
         }
     }
 }
+
+test "a short VBR opening can grow before publication without moving a seek time" {
+    // A single reference covers the first two video chunks. Preserve the
+    // duration, SAP flags, and all reference entries after the first one.
+    let m=Movie {first_reference:8,max_slot:1048576,size:3047424}
+    m.prefix=Vec.filled<u8>(32,0)
+    put(mut m.prefix,8,1835008)
+    put(mut m.prefix,12,2233333)
+    put(mut m.prefix,16,0x80000000)
+    put(mut m.prefix,20,1048576)
+    for i in 0..3u64 {
+        m.groups.push(Group {video:i+1,first:0,end:0,
+            offset:if i==0 {0u64} else {786432+(i-1)*1048576},
+            size:if i==0 {786432u64} else {1048576u64}})
+    }
+    let old=m.prefix.clone()
+    assert fit_opening(mut m,786432-8) && m.prefix==old
+    assert fit_opening(mut m,889586)
+    assert m.groups[0].size==917504 && m.max_slot==1048576
+    assert m.groups[1].offset==917504 && m.groups[2].offset==1966080
+    assert be(m.prefix,8)==1966080 && m.prefix[12..32].eq(old[12..32])
+    assert m.size==3178496 && group_index(m.groups,917503)==.Some(0)
+    assert group_index(m.groups,917504)==.Some(1) && group_index(m.groups,1966080)==.Some(2)
+    assert fit_opening(mut m,889586) && m.size==3178496
+    assert !fit_opening(mut m,SLOT_LIMIT-7) && m.size==3178496
+    put(mut m.prefix,8,0x7fffffff)
+    assert !fit_opening(mut m,917504) && m.groups[1].offset==917504
+    assert m.size==3178496 && be(m.prefix,8)==0x7fffffff
+    put(mut m.prefix,8,1966080)
+    assert fit_opening(mut m,SLOT_LIMIT-8) && m.max_slot==SLOT_LIMIT
+}
+
+test "initialization diagnostics keep unusable headers distinct from playlist errors" {
+    let video=Rendition {}
+    assert (try prepare_movie(video,Rendition {},[],[],8000000)) is .Err(.Input)
+    video.duration=2000000
+    video.parts.push(Part {index:1,start:0,duration:video.duration})
+    assert (try prepare_movie(video,Rendition {},[],[],8000000)) is .Err(.VideoInit)
+    assert movie(video,Rendition {},[],[],8000000) is .None
+}

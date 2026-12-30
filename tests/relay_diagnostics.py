@@ -1,0 +1,169 @@
+"""Synthetic short-opening HLS comparison. The only socket is the local test relay."""
+import argparse
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+from hls_probe import get
+
+RESOLUTIONS = ("256x144", "1920x1080")
+SENTINEL = "synthetic-private-value"
+
+
+def generate(dest):
+    # The opening GOP lasts less than half the target duration. RFC 8216
+    # measures the peak over 0.5 to 1.5 target durations, not that GOP alone.
+    clip = Path(__file__).resolve().parents[1] / "bloodcue-core/testdata/sync.mp4"
+    for size in RESOLUTIONS:
+        folder = dest / size
+        folder.mkdir(parents=True)
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-f", "lavfi", "-i",
+            f"testsrc2=size={size}:rate=30:duration=16", "-i", str(clip), "-map", "0:v", "-map", "1:a",
+            "-t", "16", "-vf", "noise=alls=30:allf=u:enable='lt(t,0.23)'", "-c:v", "libx264",
+            "-pix_fmt", "yuv420p", "-crf", "22", "-preset", "veryfast", "-threads", "1", "-g", "68",
+            "-sc_threshold", "0", "-force_key_frames", "0.233333", "-c:a", "copy", "-f", "hls",
+            "-hls_time", "0.23", "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4",
+            "-hls_segment_filename", "part%d.m4s", "video.m3u8"], cwd=folder, check=True)
+        text = (folder / "video.m3u8").read_text()
+        target = int(re.search(r"#EXT-X-TARGETDURATION:(\d+)", text)[1])
+        durations = [float(d) for d in re.findall(r"#EXTINF:([\d.]+),", text)]
+        assert len(durations) == 8 and durations[0] < target / 2
+        sizes = [(folder / f"part{i}.m4s").stat().st_size for i in range(len(durations))]
+        assert max(sizes) < 4194304
+        peak = math.ceil(max(
+            sum(sizes[i:j]) * 8 / sum(durations[i:j])
+            for i in range(len(sizes)) for j in range(i+1, len(sizes)+1)
+            if target/2 <= sum(durations[i:j]) <= target*1.5))
+        slot = math.ceil((peak * int(durations[0]*1e6) // 4000000 + 262144) / 65536) * 65536
+        print(f"fixture={size} bandwidth={peak} first={sizes[0]} slot={slot}")
+        assert (sizes[0] > slot) == (size == RESOLUTIONS[1])
+        init = (folder / "init.mp4").read_bytes()
+        at = init.index(b"avcC") + 5
+        profile = init[at:at+3].hex().upper()
+        (folder / "index.m3u8").write_text(
+            f'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH={peak},RESOLUTION={size},'
+            f'CODECS="avc1.{profile},mp4a.40.2",NAME="{SENTINEL}"\nvideo.m3u8\n', encoding="ascii")
+
+
+def diagnostics(raw):
+    lines = [v.decode("ascii") for v in raw.splitlines() if v.startswith(b"relaydiag=")]
+    for line in lines:
+        assert re.fullmatch(r"relaydiag=[a-z-]+(?: [a-z_]+=[a-z0-9-]+)*", line)
+        assert all(v not in line for v in (SENTINEL, "domand", "fixture", "cookie", "session", "secret"))
+    return "\n".join(lines)
+
+
+def trial(exe, folder, *, old=False, trace=True, decode=False, fault=""):
+    with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-") as d:
+        root = Path(d)
+        media = root / "mock-hls"
+        shutil.copytree(folder, media)
+        if fault == "variant":
+            master = media / "index.m3u8"
+            master.write_text(master.read_text().replace("BANDWIDTH=", "BANDWIDTH=bad"))
+        elif fault == "parse-video-init":
+            (media / "init.mp4").write_bytes(SENTINEL.encode())
+        elif fault == "video-fragment":
+            (media / "part0.m4s").write_bytes(SENTINEL.encode())
+        env = dict(os.environ, BLOOD_TRACE=str(int(trace)), BLOODCUE_RELAY="0" if decode else "1",
+                   BLOODCUE_ENGINE="decode" if decode else "0", BLOODCUE_FIXTURE_STATUS=fault)
+        cmd = [str(exe.resolve()), "--profile-dir", d, "--demo"]
+        high = folder.name == RESOLUTIONS[1]
+        if decode:
+            proc = subprocess.run(cmd, env=env, timeout=65, capture_output=True)
+            if high and old:
+                assert proc.returncode == 92
+                codes = re.findall(rb"error=SourceReader hr=(-?\d+)", proc.stdout)
+                print("baseline-source-reader=" + ",".join(c.decode() for c in codes))
+            else:
+                assert proc.returncode == 0, f"Decoder failed with code {proc.returncode}"
+                for step in ("video", "pcm", "seek"):
+                    assert ("engine=decoded-" + step).encode() in proc.stdout
+                print(f"decode={folder.name} video=ok pcm=ok seek=ok")
+            return
+        profile = root / "BloodCueStream"
+        ready = profile / "relay.txt"
+        with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                end = time.monotonic() + 20
+                while not ready.exists() and time.monotonic() < end and proc.poll() is None:
+                    time.sleep(0.03)
+                assert ready.is_file()
+                base = urlsplit(ready.read_text())
+                assert base.hostname == "127.0.0.1"
+                status = 403 if fault == "403" else 502 if fault or (high and old) else 200
+                for _ in range(2):
+                    code, headers, body = get(base, base.path, "HEAD")
+                    assert code == status and not body, (code, status)
+                if status == 200:
+                    total = int(headers["Content-Length"])
+                    code, _, prefix = get(base, base.path, headers={"Range": "bytes=0-65535"})
+                    assert code == 206 and prefix[4:8] == b"ftyp"
+                    sidx = prefix.index(b"sidx") - 4
+                    start = sidx + int.from_bytes(prefix[sidx:sidx+4], "big")
+                    lengths = [int.from_bytes(prefix[sidx+32+i*12:sidx+36+i*12], "big") for i in range(8)]
+                    assert start + sum(lengths) + 65536 == total
+                    for i in [0, 1, 3, 5, 6, 7, 0]:
+                        offset = start + sum(lengths[:i])
+                        code, _, body = get(base, base.path, headers={"Range": f"bytes={offset}-{offset+511}"})
+                        assert code == 206 and body[4:8] == b"moof"
+                        original = (media / f"part{i}.m4s").read_bytes()
+                        at = original.index(b"moof") - 4
+                        expected = bytearray(original[at:at+512])
+                        # mfhd.sequence_number is intentionally remapped by the relay.
+                        seq = expected.index(b"mfhd") + 8
+                        expected[seq:seq+4] = (i * 512 + 1).to_bytes(4, "big")
+                        assert body == expected
+            finally:
+                if profile.is_dir():
+                    (profile / "stop.txt").write_bytes(b"1")
+                try:
+                    raw, _ = proc.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+                    raise
+        assert proc.returncode == 0
+        lines = diagnostics(raw)
+        if old or not trace:
+            assert not lines
+        elif fault in ("403", "429"):
+            assert lines.count(f"relaydiag=http stage=playlist error=status status={fault} ") == 1
+            assert lines.count(f"local={status} ") == 2
+        elif fault:
+            assert f"relaydiag=error stage={fault} " in lines and "local=502 " in lines
+        else:
+            assert "codec=avc " in lines
+            assert f"width={folder.name.split('x')[0]} height={folder.name.split('x')[1]} " in lines
+            sizes = re.findall(r"reserved=(\d+) slot=(\d+)", lines)
+            assert len(sizes) == 1 and (int(sizes[0][0]) < int(sizes[0][1])) == high
+            assert "relaydiag=response local=206" in lines
+        print(f"old={old} fixture={folder.name} trace={trace} fault={fault or 'none'} local={status}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--exe", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    args = parser.parse_args()
+    if not args.exe:
+        generate(args.folder.resolve())
+    else:
+        for size in RESOLUTIONS:
+            fixture = args.folder / size
+            if args.baseline:
+                trial(args.baseline, fixture, old=True)
+                trial(args.baseline, fixture, old=True, decode=True)
+            trial(args.exe, fixture)
+            trial(args.exe, fixture, decode=True)
+        trial(args.exe, fixture, trace=False)
+        for failure in ("variant", "parse-video-init", "video-fragment", "403", "429"):
+            trial(args.exe, fixture, fault=failure)

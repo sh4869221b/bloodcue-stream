@@ -177,3 +177,43 @@ test "decimal segment durations retain microsecond truncation and limits" {
         assert interval("#EXTINF:$bad,") is .None
     }
 }
+
+/// For opt-in diagnostics only. Never return any attribute text from
+/// the playlist. Unknown codecs and untrusted dimensions have no label.
+@derive(Copy,Eq)
+pub enum VideoCodec { Unknown,Avc,Hevc,Av1,Vp9 }
+@derive(Copy)
+pub struct VideoHint {width:u64=0,height:u64=0,codec:VideoCodec=.Unknown}
+
+pub fn primary_hint(text:str) -> VideoHint {
+    let hint=VideoHint {}
+    for line in std.text.split_views(text,"\n") {
+        if !line.starts_with("#EXT-X-STREAM-INF:") {continue}
+        let dimensions=(field_value(line,"RESOLUTION") ?? "").split("x")
+        if dimensions.len()==2 {
+            let w=decimal(dimensions[0]) ?? 0u64
+            let h=decimal(dimensions[1]) ?? 0u64
+            if w>0 && w<=65535 && h>0 && h<=65535 {hint.width=w;hint.height=h}
+        }
+        for codec in (field_value(line,"CODECS") ?? "").split(",") {
+            let tag=codec.trim().split(".")
+            if tag.len()==0 {continue}
+            hint.codec=match tag[0] {
+                "avc1"|"avc3"=>.Avc, "hvc1"|"hev1"=>.Hevc, "av01"=>.Av1, "vp09"=>.Vp9, _=>.Unknown
+            }
+            if hint.codec!=.Unknown {break}
+        }
+        break
+    }
+    hint
+}
+
+test "only numeric dimensions and a closed codec family leave the first variant" {
+    let head="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,"
+    let info=primary_hint("${head}RESOLUTION=1920x1080,CODECS=\"mp4a.40.2,avc1.64002A\"\nv.m3u8")
+    assert info.width==1920 && info.height==1080 && info.codec==.Avc
+    let unknown=primary_hint("${head}RESOLUTION=999999x1080,CODECS=\"opaque-test\"\nv.m3u8\n${head}RESOLUTION=320x180,CODECS=\"av01.0\"")
+    assert unknown.width==0 && unknown.height==0 && unknown.codec==.Unknown
+    assert primary_hint("${head}CODECS=\"hvc1.x\"").codec==.Hevc
+    assert primary_hint("#EXTM3U").codec==.Unknown
+}
