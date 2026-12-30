@@ -81,6 +81,8 @@ def report(trace, label):
                 progress = select("progress")[0]
                 point.update(av_ms=(progress["audio"]-progress["video"])/10000,
                              underruns=progress["underruns"])
+        if select("opened"):
+            point["open_ms"]=(select("opened")[0]["us"]-start)/1000
         print(label, json.dumps(point, separators=(",", ":")), flush=True)
         results.append(point)
     return results, events
@@ -141,7 +143,7 @@ def main():
     args.logs.mkdir(parents=True)
     shutil.copyfile(ROOT / "bloodcue-core/testdata/sync.mp4", exe.parent / "sync.mp4")
     failures = []
-    for variant in ("old", "video", "both", "sap", "dash", "all"):
+    for variant in ("old", "full", "bare", "sparse", "prior", "inner"):
         try:
             trial(exe, folder, args.logs, 1, "D3D11", variant)
         except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
