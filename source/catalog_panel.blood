@@ -109,10 +109,11 @@ priv fn file_popup(m:Model,pos:u64,x:f32,y:f32) -> Popup {
         p.detail=at(m.lib,pos).name.clone()
         item(mut p.items,PLAY_ROW,if video {"再生"} else {"一覧を開く"},"Enter",false,c.playable && !c.masked)
         if video {item(mut p.items,CATALOG_DETAIL,"動画詳細・概要欄","",false,browse.valid(c.route) && !c.masked)}
-        if !m.collection.demo && browse.valid(c.route) {
-            if !c.masked {
-                item(mut p.items,SAVE_ROW,"登録済みに追加","",false,true)
-                item(mut p.items,SAVED_COPY,"URLをコピー","",false,true)
+        if !m.collection.demo && !c.masked && browse.valid(c.route) {
+            item(mut p.items,SAVE_ROW,"登録済みに追加","",false,true)
+            item(mut p.items,SAVED_COPY,"URLをコピー","",false,true)
+            if owner_copy_route(m,c) is .Some(_) {
+                item(mut p.items,COPY_OWNER_VIDEOS,"投稿者の動画一覧のURLをコピー","",false,true)
             }
         }
         if c.owner!="" && !c.masked {

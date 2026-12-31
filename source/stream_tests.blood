@@ -30,6 +30,15 @@ test "real rows, columns, navigation and signed failures share the catalog contr
     let popup=file_popup(m,0,100.0,50.0)
     assert popup.items[0].id==PLAY_ROW && popup.items[1].id==CATALOG_DETAIL
     for choice in popup.items {assert choice.id!=PERMANENT && choice.id!=RECYCLE}
+    assert browse.link(owner_copy_route(m,item).get()?)=="https://www.nicovideo.jp/user/321/video"
+    let other=item.clone()
+    for id in ["","0","ch123","1234567890"] {
+        other.owner=id.clone()
+        assert owner_copy_route(m,other) is .None
+    }
+    other.owner="123"
+    other.route.key="so1"
+    assert owner_copy_route(m,other) is .None
     let watch=browse.Route {section:.Watch,key:browse.DEMO_ID}
     let info=browse.decode(watch,.GuestWatch,browse.sample(watch))?
     assert install_catalog(mut m,browse.destination(watch),move info)
