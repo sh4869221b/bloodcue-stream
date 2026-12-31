@@ -2,9 +2,11 @@
 
 Windows x64 が対象です。Linux x86-64 から Blood 0.0.28 と Zig 0.14.1 でクロスビルドします。Docker や Go は不要です。必要なツールと照合値は [対応する Core のビルドガイド](https://github.com/sh4869221b/bloodcue-core/blob/d2210d263c735a63c162ac42b80b03f80edeec18/docs/BUILD.md) にあります。
 
+この例では `main` を取得します。PR の検証時は実行前に `BLOODCUE_REF` に対象のブランチ名を設定します。公開済みの版を再現するときは版タグを指定し、その版のビルドガイドと固定ツールを使ってください。
+
 ~~~bash
 set -euo pipefail
-git clone --recurse-submodules --branch v0.1.11 https://github.com/sh4869221b/bloodcue-stream.git
+git clone --recurse-submodules --branch "${BLOODCUE_REF:-main}" https://github.com/sh4869221b/bloodcue-stream.git
 cd bloodcue-stream
 git rev-parse HEAD
 git ls-tree HEAD bloodcue-core
