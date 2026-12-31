@@ -90,18 +90,18 @@ test "registering the same URI reuses its slot without changing its role or byte
     let root = initial(TEST_ROOT).get()?
     let table = routes(root, 45300, TEST_KEY).get()?
     let start = table.bytes
-    assert register(mut table, root).get()? == link(table, 0)
+    assert register(mut table, root.clone()).get()? == link(table, 0)
     assert table.items.len() == 1 && table.bytes == start
     let file = resolve(root, "part.m4s").get()?
-    let path = register(mut table, file).get()?
+    let path = register(mut table, file.clone()).get()?
     let key = resolve(root, "private.bin").get()?
     key.key_only = true
-    let slot = register(mut table, key).get()?
+    let slot = register(mut table, key.clone()).get()?
     let size = table.bytes
     assert size > start && path == link(table, 1) && slot == "key-2"
-    assert register(mut table, file).get()? == path && register(mut table, key).get()? == slot
+    assert register(mut table, file.clone()).get()? == path && register(mut table, key.clone()).get()? == slot
     file.key_only = true
     key.key_only = false
-    assert register(mut table, file) is .None && register(mut table, key) is .None
+    assert register(mut table, move file) is .None && register(mut table, move key) is .None
     assert table.items.len() == 3 && table.bytes == size && link(table, 2) == ""
 }
