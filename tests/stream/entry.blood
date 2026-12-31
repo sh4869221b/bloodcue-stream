@@ -4,13 +4,26 @@ priv fn stream_probe() -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     let q=launch() ?? return 1u8
     if !q.explicit || !basename(parent_dir(q.profile)).starts_with("BloodCueStreamProbe-") || !q.demo {return 1u8}
     let fixture_port=env("BLOODCUE_IDENTITY_PORT")
+    let relay=env("BLOODCUE_RELAY")
+    if relay=="reader" {
+        let rc=probe_identity(fixture_port)
+        if rc!=0 {return rc}
+        return probe_relay(q)
+    }
     if fixture_port!="" {return probe_identity(fixture_port)}
-    if env("BLOODCUE_RELAY")=="1" {return probe_relay(q)}
+    if relay=="1" {return probe_relay(q)}
     if Win.dpi_context(-4)==0 {let _=Win.dpi()}
     if Win.co(0,2)<0 {return 2u8}
     defer {Win.unco()}
     if Win.mf_start(0x20070,0)<0 {return 3u8}
     defer {let _=Win.mf_stop()}
+    if relay=="decode" {
+        // Release both MF readers and join their relay before starting
+        // the independent empty relay used for invalid and valid inputs.
+        let rc=probe_decoder(q)
+        if rc!=0 {return rc}
+        return probe_relay(q)
+    }
     if env("BLOODCUE_PROFILE_STEP")=="play" {return probe_journey(q)}
     if env("BLOODCUE_PROFILE_STEP")!="" {return session_probe(q)}
     if env("BLOODCUE_ENGINE")=="decode" {return probe_decoder(q)}

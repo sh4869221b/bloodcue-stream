@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import http.server
-import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 import threading
 from urllib.parse import urlsplit
 
@@ -171,27 +170,22 @@ class KeyFixture(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
 
 
-def check_reader(exe: Path) -> None:
-    windows = os.name == "nt"
-    drive = None if windows else Path(os.environ["WINEPREFIX"]) / "drive_c"
-    with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-", dir=drive) as d, \
-            http.server.HTTPServer(("127.0.0.1", 0), KeyFixture) as server:
+READER_MARKERS = {"media=bounded-bodies", "identity=exact", "identity=invalid-rejected",
+                  "identity=delivery-rejected", "identity=cancelled"}
+
+
+@contextmanager
+def reader():
+    """Serve the WinHTTP checks before the same process opens the clear relay."""
+    with http.server.HTTPServer(("127.0.0.1", 0), KeyFixture) as server:
         server.seen = []
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.03}, daemon=True)
         thread.start()
         try:
-            profile = d if windows else "C:\\" + Path(d).name
-            cmd = ([] if windows else ["wine64"]) + [str(exe), "--profile-dir", profile, "--demo"]
-            env = dict(os.environ, BLOODCUE_IDENTITY_PORT=str(server.server_port), BLOOD_TRACE="1")
-            proc = subprocess.run(cmd, timeout=40, env=env, stdout=subprocess.PIPE)
+            yield server.server_port
         finally:
             server.shutdown()
             thread.join()
-        markers = set(proc.stdout.splitlines())
-        required = {b"media=bounded-bodies", b"identity=exact", b"identity=invalid-rejected", b"identity=delivery-rejected", b"identity=cancelled"}
-        for marker in sorted(markers & required):
-            print(marker.decode("ascii"))
-        assert not proc.returncode and required.issubset(markers), proc.returncode
         assert server.seen == ["/body-fixed", "/body-chunked", "/body-large", "/body-text", "/body-empty",
                                "/exact", "/chunked", "/short", "/long", "/overflow", "/early",
                                "/partial", "/redirect", "/401", "/403", "/410", "/cancel"]

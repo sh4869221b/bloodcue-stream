@@ -54,9 +54,11 @@ priv fn probe_identity(port_text:str) -> u8 needs {Win} {
         if (try fixture_response(session,port.to_u16(),path)) is .Ok(_) {return 9u8}
     }
     log("identity=invalid-rejected")
-    for path in ["/401","/403","/410"] {
-        let .Err(problem)=try fixture_response(session,port.to_u16(),path) else {return 10u8}
-        if fragment_problem(problem)!=.Refused {return 11u8}
+    // The portable fragment_problem tests cover the policy for these
+    // statuses. Here verify WinHTTP delivered each distinct code intact.
+    for code in [401u32,403u32,410u32] {
+        let .Err(.Status(actual))=try fixture_response(session,port.to_u16(),"/$code") else {return 10u8}
+        if actual!=code {return 11u8}
     }
     log("identity=delivery-rejected")
     let _=Win.signal(cancel)
