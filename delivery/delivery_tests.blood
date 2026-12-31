@@ -40,12 +40,27 @@ test "HTTPS authorities are exact and a media cookie can only accompany delivery
     }
 }
 
+test "relative routes trim only leading dot segments and keep the new query verbatim" {
+    let root=initial(TEST_ROOT).get()?
+    let track=resolve(root,"./.././../video/part%20one.M3U8?ref=../a:b%2F").get()?
+    assert track.path=="/video/part%20one.M3U8?ref=../a:b%2F" && playlist(track)
+    let next=resolve(track,"?next=//asset.example/path.key").get()?
+    assert next.path=="/video/part%20one.M3U8?next=//asset.example/path.key" && playlist(next)
+    assert resolve(next,"../part.m4s").get()?.path=="/part.m4s"
+    for bad in ["./","../","./.././","./../..//part.m4s","../.././../part.m4s",
+                "./a/../part.m4s","./a/./part.m4s","./%2E%2E/part.m4s","./a:b",
+                "./a%2Fb","./a%5Cb","https://asset.domand.nicovideo.jp/a.CMFA"] {
+        assert resolve(root,bad) is .None
+    }
+}
+
 test "playlists become opaque scoped paths, including renditions and init fragments" {
     let root=initial(TEST_ROOT).get()?
     let t=routes(root,54001,TEST_KEY).get()?
     let text="#EXTM3U\r\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"sound/index.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=600000,AUDIO=\"a\"\nmovie.m3u8?ref=example\n"
     let data=rewrite(mut t,root,text).get()?
-    assert data.contains("URI=\"${link(t,1)}\"") && data.contains(link(t,2)) && !data.contains("example")
+    assert data=="#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"${link(t,1)}\"\n#EXT-X-STREAM-INF:BANDWIDTH=600000,AUDIO=\"a\"\n${link(t,2)}\n"
+    assert !data.contains("example")
     assert t.items.len()==3 && playlist(t.items[1]) && t.items[1].path=="/hls/synthetic/sound/index.m3u8"
     let track=t.items[1].clone()
     let second="#EXTM3U\n#EXT-X-MAP:URI=\"header.mp4\"\n#EXTINF:2,\nhttps://asset.domand.nicovideo.jp/a.cmfa?ref=sample\n#EXT-X-ENDLIST"
@@ -163,8 +178,8 @@ priv fn expected_tracks(rows: [ChoiceFixture]) -> Vec<str> {
 }
 
 test "quality selection follows first available IDs and stable ties on both tracks" (seed: u64, mut tape: std.Tape) {
-    let videos = choices(mut tape, "v", seed % 8)
-    let audios = choices(mut tape, "a", (seed % 8 * 7 + 4) % 8)
+    let videos = choices(mut tape, "v\"", seed % 8)
+    let audios = choices(mut tape, "a\\", (seed % 8 * 7 + 4) % 8)
     let v = expected_tracks(videos)
     let a = expected_tracks(audios)
     let input = "{\"videos\":${std.json.encode(videos)},\"audios\":${std.json.encode(audios)},\"accessRightKey\":\"test\"}"
@@ -186,4 +201,24 @@ test "quality selection follows first available IDs and stable ties on both trac
         }
         assert reply.get()?.body == "{\"outputs\":$expected}"
     }
+}
+
+test "quality retains input order across a full list and enforces both limits" {
+    let rows: Vec<ChoiceFixture> = []
+    for i in 0..128u64 {
+        rows.push(ChoiceFixture { id: "v$i", qualityLevel: i % 2, isAvailable: true })
+    }
+    let doc = std.json.encode(rows)
+    let videos = available(std.json.Cursor.new(doc))?
+    assert videos.len() == 128
+    for i in 0..64u64 {
+        assert videos[i].id == "v${2 * i}" && videos[i + 64].id == "v${2 * i + 1}"
+    }
+    assert outputs(videos, videos[..4], .Auto) is .Some(_)
+    for mode in [Quality.Auto, .Economy, .Highest] {
+        assert outputs(videos, videos[..5], mode) is .None
+    }
+    rows.push(ChoiceFixture { id: "hidden", qualityLevel: 0, isAvailable: false })
+    let oversized = std.json.encode(rows)
+    assert available(std.json.Cursor.new(oversized))?.len() == 0
 }

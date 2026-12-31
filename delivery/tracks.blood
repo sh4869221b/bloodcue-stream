@@ -14,7 +14,7 @@ pub struct Access {
     right:str
     body:str
 }
-priv struct Track {id:str, rank:u64}
+priv struct Track {id:str, level:u64}
 
 priv fn token(value:str,max:u64) -> bool {
     if value=="" || value.len()>max {return false}
@@ -25,34 +25,42 @@ priv fn available(input:std.json.Cursor) -> Vec<Track> fails {std.json.Bad} {
     let list=input
     let rows:Vec<Track>=[]
     let seen:Set<str>=Set.new()
-    let ordinal=0u64
+    let count=0u64
     loop {
         let .Some(x)=list.next_elem()? else {break}
-        ordinal+=1
-        if ordinal>128 || !bloodcue.unique_fields(x)? {return []}
+        count+=1
+        if count>128 || !bloodcue.unique_fields(x)? {return []}
         if !(x.field("isAvailable")?.as_bool()?) {continue}
         let id=x.field("id")?.as_str()?
-        if !token(id,192) || !seen.insert(id.clone()) {continue}
+        if !token(id,192) || !seen.insert_str_view(id) {continue}
         let level=x.field("qualityLevel")?.as_u64()?
         if level>1000000 {return []}
-        rows.push(Track {id,rank:level*256+ordinal})
+        rows.push(Track {id,level})
     }
-    rows.sort_by_key {t=>t.rank}
+    // Tied quality levels keep the service's original preference.
+    rows.sort_by_key {t=>t.level}
     rows
 }
 
-priv fn outputs(v:Vec<Track>,a:Vec<Track>,q:Quality) -> Option<str> {
+priv fn output_pair(mut pairs:std.json.Writer,video:Track,audio:Track) {
+    pairs.array {mut pair => pair.str(video.id); pair.str(audio.id)}
+}
+
+priv fn outputs(v:[Track],a:[Track],q:Quality) -> Option<str> {
     if v.len()==0 || a.len()==0 || v.len()*a.len()>512 {return .None}
-    let pairs:Vec<Vec<str>>=[]
-    match q {
-        .Auto => for video in v {
-            for audio in a {pairs.push([video.id.clone(),audio.id.clone()])}
+    let body=std.json.Writer.new()
+    body.object {mut root =>
+        root.field_array("outputs") {mut pairs =>
+            match q {
+                .Auto => for video in v {
+                    for audio in a {output_pair(mut pairs,video,audio)}
+                }
+                .Economy => output_pair(mut pairs,v[0],a[0])
+                .Highest => output_pair(mut pairs,v[v.len()-1],a[a.len()-1])
+            }
         }
-        .Economy => pairs.push([v[0].id.clone(),a[0].id.clone()])
-        .Highest => pairs.push([v[v.len()-1].id.clone(),a[a.len()-1].id.clone()])
     }
-    let data=std.json.encode(pairs)
-    .Some("{\"outputs\":$data}")
+    .Some(body.finish())
 }
 
 pub fn access(bytes:[u8],id:str,q:Quality) -> Option<Access> fails {std.json.Bad} {
