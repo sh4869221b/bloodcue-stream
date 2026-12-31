@@ -3,7 +3,7 @@ namespace player
 // Signal the native test window only once the relay really asks for the
 // first video fragment of a replacement. A slow open can otherwise make
 // an early Escape cancel the request before it reaches the fixture.
-priv fn fragment_started() -> u64 needs {Win} {
+priv fn fragment_started(arm:bool=true) -> u64 needs {Win} {
     let directory=env("BLOODCUE_TEST_DIR")
     if !basename(directory).starts_with("BloodCueStreamProbe-Hls-") {return 0}
     let name=wide("Local\\${basename(directory)}")
@@ -11,7 +11,10 @@ priv fn fragment_started() -> u64 needs {Win} {
     if data==0 {return 0}
     defer {let _=Win.free(data)}
     Win.copy_wide(data,name,name.len()*2)
-    Win.create_event(0,1,0,data)
+    // The UI arms an unsignalled manual-reset event. A worker opening
+    // that event sees its existing state. With no listener CreateEvent
+    // creates a signalled event instead, so ordinary reads never stall.
+    Win.create_event(0,1,if arm {0i32} else {1i32},data)
 }
 
 priv fn fragment_delay() -> u64 needs {Win} {
@@ -24,8 +27,9 @@ priv fn delay_fragment(name:str) needs {Win} {
     if journey {
         if name!="v0.cmfv" && name!="part0.m4s" {return}
     } else if name!="v2.cmfv" && name!="part2.m4s" {return}
-    let event=if journey {fragment_started()} else {0u64}
+    let event=if journey {fragment_started(false)} else {0u64}
     defer {if event!=0 {let _=Win.shut(event)}}
+    if journey && (event==0 || Win.wait(event,0)!=258) {return}
     let start=std.perf.now_ns()
     if event!=0 {let _=Win.signal(event)}
     Win.sleep(delay.to_u32())

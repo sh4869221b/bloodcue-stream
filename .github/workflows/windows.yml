@@ -147,13 +147,8 @@ jobs:
           $exe = 'dist/BloodCueStreamProbe.exe'
           if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $env:PROBE) { throw 'Stream probe mismatch' }
           Copy-Item -LiteralPath bloodcue-core/testdata/sync.mp4 -Destination dist/sync.mp4
-          $trial = @('tests/hls_probe.py','--exe',$exe,'--fixture','dist/mock-hls','--identity')
-          & python @trial
-          if ($LASTEXITCODE -ne 0) { throw 'Identity HLS routing or synthetic response check failed.' }
-          & python @trial --decode
-          if ($LASTEXITCODE -ne 0) { throw 'Identity HLS video, PCM or seek failed.' }
-          & python @trial --journey --stall-ms 300
-          if ($LASTEXITCODE -ne 0) { throw 'HLS renewal, quality or in-flight cancellation failed.' }
+          & python tests/hls_probe.py --exe $exe --fixture dist/mock-hls --identity --suite --stall-ms 300
+          if ($LASTEXITCODE -ne 0) { throw 'HLS response, relay, decode or stalled session check failed.' }
       - name: Require all Windows tests and verify the distribution before retention
         id: verified
         if: always()

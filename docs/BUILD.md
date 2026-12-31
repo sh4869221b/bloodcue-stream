@@ -1,6 +1,6 @@
 # BloodCue Stream をビルドする
 
-Windows x64 が対象です。Linux x86-64 から Blood 0.0.28 と Zig 0.14.1 でクロスビルドします。Docker や Go は不要です。必要なツールと照合値は [対応する Core のビルドガイド](https://github.com/sh4869221b/bloodcue-core/blob/e5e95f561557b0dd08f201f420bda2ecf038ef1b/docs/BUILD.md) にあります。
+Windows x64 が対象です。Linux x86-64 から Blood 0.0.28 と Zig 0.14.1 でクロスビルドします。Docker や Go は不要です。必要なツールと照合値は [対応する Core のビルドガイド](https://github.com/sh4869221b/bloodcue-core/blob/ba0e31b0a1d3beb7e1fec055360e737d45a5ddc0/docs/BUILD.md) にあります。
 
 この例では `main` を取得します。PR の検証時は実行前に `BLOODCUE_REF` に対象のブランチ名を設定します。公開済みの版を再現するときは版タグを指定し、その版のビルドガイドと固定ツールを使ってください。
 
@@ -23,7 +23,7 @@ bloodcue-core/tools/ci-player.sh
 sha256sum dist/BloodCueStreamProbe.exe
 ~~~
 
-`dist/BloodCue-Stream-win-x64.zip` が通常の入口を持つ未署名の配布用ファイルです。`dist/BloodCueStreamProbe.exe` は検査専用です。既存クローンでサブモジュールがない場合は `git submodule update --init` を実行します。Core の固定コミットは `e5e95f561557b0dd08f201f420bda2ecf038ef1b` です。`--remote` を使うと別のコミットになり、照合が失敗する場合があります。
+`dist/BloodCue-Stream-win-x64.zip` が通常の入口を持つ未署名の配布用ファイルです。`dist/BloodCueStreamProbe.exe` は検査専用です。既存クローンでサブモジュールがない場合は `git submodule update --init` を実行します。Core の固定コミットは `ba0e31b0a1d3beb7e1fec055360e737d45a5ddc0` です。`--remote` を使うと別のコミットになり、照合が失敗する場合があります。
 
 設定と成果物の検査には Ubuntu の `python3-yaml` を使います。CI ではこの検査とログイン境界、シーク時の受信量の計算を先に判定できます。時間制限のある配信テストの探索は専用の Linux ジョブで実施します。
 
@@ -50,22 +50,20 @@ $exe = 'dist/BloodCueStreamProbe.exe'
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $probeHash) { throw 'Stream probe mismatch' }
 Copy-Item -LiteralPath bloodcue-core/testdata/sync.mp4 -Destination dist/sync.mp4
 $trial = @('tests/hls_probe.py', '--exe', $exe, '--fixture', 'dist/mock-hls', '--identity')
-python @trial
-if ($LASTEXITCODE -ne 0) { throw 'HLS 入力・応答検査に失敗しました' }
-python @trial --decode
-if ($LASTEXITCODE -ne 0) { throw 'HLS の復号・シークに失敗しました' }
-python @trial --journey --stall-ms 300
-if ($LASTEXITCODE -ne 0) { throw 'HLS の更新・キャンセルに失敗しました' }
+python @trial --suite --stall-ms 300
+if ($LASTEXITCODE -ne 0) { throw 'HLS プローブに失敗しました' }
 ~~~
 
-- 最初のコマンドは WinHTTP の応答長、途中切断、権限エラー、キャンセルをローカル HTTP で確認し、Windows のリレーから読み出した通常版と暗号化版の映像・音声データをバイト単位で照合します。
+CI の `--suite` は検査版を 3 回起動します。平文リレーの前に WinHTTP の応答を検査し、保護付きリレーの前に Media Foundation の復号とシークを検査します。各リレーを停止してから次へ進み、最後の再生試験は別のプロファイルで実行します。個別に調べる場合は上記の `python @trial` に次のようにオプションを指定できます。
+
+- 追加のオプションを省くと WinHTTP の応答長、途中切断、権限エラー、キャンセルをローカル HTTP で確認し、Windows のリレーから読み出した通常版と暗号化版の映像・音声データをバイト単位で照合します。
 - `--decode` は Media Foundation で映像と PCM 音声を読み、両方をシークします。
-- `--journey --stall-ms 300` は合成検索結果から再生し、鍵と配信 URL の期限切れ、画質変更、再接続、ログアウト後の公開再生を調べます。断片の応答を 300 ms 遅らせ、実際に受信待ちの間にキャンセルしたことを時刻で照合します。出力は合成 PCM 時計を使うため、スピーカーの動作は別途確認します。
+- `--journey --stall-ms 300` は合成検索結果から再生し、鍵と配信 URL の期限切れ、画質変更、再接続、ログアウト後の公開再生を調べます。再生を切り替える際に対象の断片だけ応答を 300 ms 遅らせ、実際に受信待ちの間にキャンセルしたことを時刻で照合します。出力は合成 PCM 時計を使うため、スピーカーの動作は別途確認します。
 
 ### シークと配布用 ZIP
 
-CI では長い動画での時刻計算を、432 秒分の合成メタデータで検査します。216 秒の動画生成を伴う [シークと受信量の計測](SEEK.md) と [旧版との性能比較](https://github.com/sh4869221b/bloodcue-core/blob/e5e95f561557b0dd08f201f420bda2ecf038ef1b/docs/PERFORMANCE.md) は過去の記録と個別の再現手順です。PR の指定でこれらの計測が起動することはありません。
+CI では長い動画での時刻計算を、432 秒分の合成メタデータで検査します。216 秒の動画生成を伴う [シークと受信量の計測](SEEK.md) と [旧版との性能比較](https://github.com/sh4869221b/bloodcue-core/blob/ba0e31b0a1d3beb7e1fec055360e737d45a5ddc0/docs/PERFORMANCE.md) は過去の記録と個別の再現手順です。PR の指定でこれらの計測が起動することはありません。
 
 同じリポジトリの PR 本文に `[windows-artifact]` を含めて実行すると、Windows 検査を通過し SHA-256 を再照合した通常版 ZIP と `SHA256SUMS.txt` だけを `stream-diagnostics-<PR の head SHA>` として 7 日間保存します。
 
-Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/e5e95f561557b0dd08f201f420bda2ecf038ef1b/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに未使用の版タグを作成し、その版のリリースノート（[v0.1.13 の例](releases/v0.1.13.md)）とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。
+Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/ba0e31b0a1d3beb7e1fec055360e737d45a5ddc0/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに未使用の版タグを作成し、その版のリリースノート（[v0.1.13 の例](releases/v0.1.13.md)）とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。

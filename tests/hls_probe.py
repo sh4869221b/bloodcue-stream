@@ -14,6 +14,24 @@ import time
 from urllib.parse import urlsplit
 
 
+DECODE_MARKERS = {"engine=decoded-video", "engine=decoded-pcm", "engine=decoded-seek"}
+
+
+def wait_phase(proc, trace: Path, phase: str, seconds: int) -> None:
+    # A combined child still gets the original reader/decoder deadline.
+    # The marker follows cleanup. Only then start the relay's own clock.
+    marker = f"relay=after-{phase}".encode("ascii")
+    deadline = time.monotonic() + seconds
+    while proc.poll() is None:
+        if time.monotonic() >= deadline:
+            proc.kill()
+            raise TimeoutError(f"{phase} did not finish within {seconds}s")
+        if marker in trace.read_bytes().splitlines():
+            return
+        time.sleep(0.03)
+    raise RuntimeError(f"Probe stopped during {phase}, status {proc.poll()}")
+
+
 def wait_relay(proc, ready: Path, seconds: float) -> str:
     # A completed rename can be visible before Win32 releases the writer's
     # exclusive handle. Read the complete endpoint under the original timeout.
@@ -151,8 +169,9 @@ def verify(url, media: Path, separate=False):
           f"fragments={count - (2 if separate else 1)} head={count} ranges={2*count} refused=6")
 
 
-def launch(args, control=False):
+def launch(args, reader_port=None):
     result = None
+    control = reader_port is not None
     windows = os.name == "nt"
     drive = None if windows else Path(os.environ["WINEPREFIX"]) / "drive_c"
     with tempfile.TemporaryDirectory(prefix="BloodCueStreamProbe-Hls-", dir=drive) as d:
@@ -176,6 +195,10 @@ def launch(args, control=False):
                    BLOODCUE_RELAY="0" if args.engine else "1",
                    BLOODCUE_HLS_STALL_MS=str(args.stall_ms or 0),
                    BLOODCUE_ENGINE="decode" if args.decode else "1" if args.engine else "0", BLOOD_TRACE="1")
+        if control:
+            env.update(BLOODCUE_RELAY="reader", BLOODCUE_IDENTITY_PORT=str(reader_port))
+        elif args.suite and not args.journey:
+            env["BLOODCUE_RELAY"] = "decode"
         if args.whole:
             env["BLOOD_POC_SPEED"] = args.whole
         if args.journey:
@@ -184,7 +207,7 @@ def launch(args, control=False):
                 env["BLOODCUE_ENGINE"] = "stall"
             if protected:
                 env["BLOODCUE_EXPIRE_KEY"] = "1"
-        if args.engine and not windows and "127.0.0.1" in env.get("no_proxy", "").split(","):
+        if (args.engine or env["BLOODCUE_RELAY"] == "decode") and not windows and "127.0.0.1" in env.get("no_proxy", "").split(","):
             # Wine WinINet expects semicolons, while GStreamer reads
             # commas. Keep 127.0.0.1 covered by the existing local-only
             # exemption with either delimiter for this child.
@@ -201,7 +224,7 @@ def launch(args, control=False):
             required = {"engine=original", "engine=cancelled-preserved-reader-voice-surface",
                         "engine=frame-audio-comments", "engine=complete" if args.whole else "engine=passed"}
             if args.decode:
-                required = {"engine=decoded-video", "engine=decoded-pcm", "engine=decoded-seek"}
+                required = DECODE_MARKERS
             if args.journey:
                 required = {"journey=stream-reselect-kept-position", "journey=signed-grant", "journey=public-grant", "journey=expired-media-url",
                             "journey=renewed-native-no-login", "journey=manual-reconnect-kept-state",
@@ -233,14 +256,23 @@ def launch(args, control=False):
                         (motions if line.startswith(b"cost=hls ") else fragments).append(values)
                 if not fragments or min(f[b"elapsed_us"] for f in fragments) < args.stall_ms * 1000:
                     raise RuntimeError(f"Delayed media fragment missing, status {completed.returncode}")
-                if args.journey and not any(f[b"begin_us"] <= m[b"first_us"] < m[b"cancel_us"] < f[b"end_us"]
-                                            for f in fragments for m in motions):
-                    raise RuntimeError(f"Cancellation did not overlap fragment delivery, status {completed.returncode}")
+                if args.journey:
+                    if len(fragments) != 1 or len(motions) != 1:
+                        raise RuntimeError("Expected one delayed replacement and one cancellation")
+                    f, m = fragments[0], motions[0]
+                    if not f[b"begin_us"] <= m[b"first_us"] < m[b"cancel_us"] < f[b"end_us"]:
+                        raise RuntimeError(f"Cancellation did not overlap fragment delivery, status {completed.returncode}")
             if completed.returncode or not required.issubset(status) or "engine=unavailable-preserved-reader-voice-surface" in status:
                 raise RuntimeError(f"Streaming probe incomplete, status {completed.returncode}")
             return
-        proc = subprocess.Popen(cmd, env=env)
+        # The parent is busy driving the loopback listener; a pipe could
+        # fill up before the relay receives its shutdown request.
+        trace = directory / "relay.log"
+        with trace.open("wb") as out:
+            proc = subprocess.Popen(cmd, env=env, stdout=out)
         try:
+            if control or args.suite:
+                wait_phase(proc, trace, env["BLOODCUE_RELAY"], 40 if control else 80)
             url = wait_relay(proc, ready, 30)
             if control:
                 result = hls_identity.read_movie(get, urlsplit(url))
@@ -259,6 +291,18 @@ def launch(args, control=False):
                 raise
         if rc:
             raise RuntimeError(f"Probe failed with {rc}")
+        required = {"relay=ready", "relay=stopped"}
+        if control:
+            required.update(hls_identity.READER_MARKERS)
+        elif args.suite:
+            required.update(DECODE_MARKERS)
+        lines = set(trace.read_bytes().splitlines())
+        if b"engine=unavailable-preserved-reader-voice-surface" in lines:
+            raise RuntimeError("Streaming engine unavailable")
+        for marker in sorted(required):
+            if marker.encode("ascii") not in lines:
+                raise RuntimeError(f"Missing probe marker {marker}")
+            print(marker)
         print("relay=joined")
     return result
 
@@ -271,6 +315,7 @@ if __name__ == "__main__":
     p.add_argument("--identity", action="store_true", help="Run the synthetic AES-128 identity fixture")
     p.add_argument("--split", action="store_true", help="Use separate video and audio playlists with CMAF assets")
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--suite", action="store_true", help="Check identity relays, protected decode and stalled journey together")
     mode.add_argument("--decode", action="store_true", help="Decode and seek both streams without using an audio endpoint")
     mode.add_argument("--journey", action="store_true", help="Signed synthetic catalog to HLS using the actual Windows UI")
     p.add_argument("--engine", action="store_true", help="Require actual Windows HLS playback")
@@ -279,19 +324,29 @@ if __name__ == "__main__":
     p.add_argument("--stall-ms", type=int, choices=[300, 700],
                    help="Delay a real fragment in --decode, or test --journey with a synthetic PCM sink and cancellation")
     opts = p.parse_args()
-    if opts.stall_ms and not (opts.decode or opts.journey):
-        p.error("--stall-ms requires --decode or --journey")
+    if not __debug__:
+        p.error("HLS checks require Python assertions")
+    if opts.suite and (not opts.identity or not opts.stall_ms or not opts.exe or opts.engine or opts.generate):
+        p.error("--suite requires --exe, --identity and --stall-ms, without --engine or --generate")
+    if opts.stall_ms and not (opts.decode or opts.journey or opts.suite):
+        p.error("--stall-ms requires --decode, --journey or --suite")
     if opts.generate:
         fixture(opts.generate.resolve(), identity=True, hd=opts.hd, split_only=opts.split)
     elif opts.exe:
         if opts.identity:
             opts.split = True
         if opts.identity and not (opts.engine or opts.journey or opts.decode or opts.whole):
-            hls_identity.check_reader(opts.exe.resolve())
-            reference = launch(opts, control=True)
-            protected = launch(opts)
+            # Stall only the journey. The two comparisons use isolated
+            # profiles and fixture copies, without delays or expiry.
+            relays = argparse.Namespace(**{**vars(opts), "stall_ms": None})
+            with hls_identity.reader() as port:
+                reference = launch(relays, reader_port=port)
+            protected = launch(relays)
             assert reference and protected == reference
             print("identity=matches-clear-movie")
+            if opts.suite:
+                opts.journey = True
+                launch(opts)
         else:
             launch(opts)
     else:

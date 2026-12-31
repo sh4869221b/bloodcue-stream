@@ -2,15 +2,16 @@ namespace player
 
 priv fn cancel_slow_delivery(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let delay=fragment_delay()
-    let event=fragment_started()
-    if event==0 {return false}
-    defer {let _=Win.shut(event)}
     if delay==0 || !advance_test(mut app,700) || app.p.a.master!=0 || !probe_pcm_progress(app.p) {return false}
     let voice=app.p.a.voice
     let reader=app.p.v.reader
     let relay=app.sources.live.thread
     let revision=app.flow.revision
     let texture=app.g.surface.texture
+    let event=fragment_started(true)
+    if event==0 {return false}
+    defer {let _=Win.shut(event)}
+    if Win.wait(event,0)!=258 {return false}
     let began=std.perf.now_ns()
     app.p.stats.peak_us=0
     if !replace_delivery(mut app,.Economy,false) {return false}
