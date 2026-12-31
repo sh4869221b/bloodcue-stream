@@ -79,17 +79,10 @@ pub fn identify_origin(mut clocks:Vec<TrackClock>,data:[u8]) -> bool {
     for i in 0..clocks.len() {
         let c=clocks[i]
         if c.scale==0 || c.scale>0xffffffff {return false}
-        let found=false
-        for s in times {
-            if s.track==c.track {
-                // Only the epoch left after applying the edit is eligible
-                // for subtraction. A track at time zero anchors all tracks.
-                clocks[i].shift=if c.edit<s.value {s.value-c.edit} else {0u64}
-                found=true
-                break
-            }
-        }
-        if !found {return false}
+        let s=std.slice.find(times) {stamp=>stamp.track==c.track} ?? return false
+        // Only the epoch left after applying the edit is eligible
+        // for subtraction. A track at time zero anchors all tracks.
+        clocks[i].shift=if c.edit<s.value {s.value-c.edit} else {0u64}
     }
     let initial=clocks.clone()
     for i in 0..clocks.len() {
@@ -107,18 +100,12 @@ pub fn identify_origin(mut clocks:Vec<TrackClock>,data:[u8]) -> bool {
 pub fn map_origin(clocks:[TrackClock],mut data:Vec<u8>) -> bool {
     let times=stamps(data) ?? return false
     for stamp in times {
-        let found=false
-        for c in clocks {
-            if stamp.track!=c.track {continue}
-            if stamp.value<c.shift {return false}
-            let value=stamp.value-c.shift
-            if stamp.wide {
-                data.put_u64_be(stamp.at,value)
-            } else {put(mut data,stamp.at,value)}
-            found=true
-            break
-        }
-        if !found {return false}
+        let c=std.slice.find(clocks) {clock=>stamp.track==clock.track} ?? return false
+        if stamp.value<c.shift {return false}
+        let value=stamp.value-c.shift
+        if stamp.wide {
+            data.put_u64_be(stamp.at,value)
+        } else {put(mut data,stamp.at,value)}
     }
     true
 }

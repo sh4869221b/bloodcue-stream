@@ -29,7 +29,10 @@ test "real rows, columns, navigation and signed failures share the catalog contr
     assert row.title is .Columns(f) && f.author=="BloodCue Demo" && f.date=="2026-01-01"
     let popup=file_popup(m,0,100.0,50.0)
     assert popup.items[0].id==PLAY_ROW && popup.items[1].id==CATALOG_DETAIL
-    for choice in popup.items {assert choice.id!=PERMANENT && choice.id!=RECYCLE}
+    for choice in popup.items {
+        std.test.assert_ne("Stream popup must exclude permanent deletion", choice.id, PERMANENT)
+        std.test.assert_ne("Stream popup must exclude recycling", choice.id, RECYCLE)
+    }
     assert browse.link(owner_copy_route(m,item).get()?)=="https://www.nicovideo.jp/user/321/video"
     let other=item.clone()
     other.playable=false
