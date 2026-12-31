@@ -56,7 +56,6 @@ priv fn identity_versions(value:str) -> bool {
 priv fn declaration(t:Routes,line:str) -> Option<Declaration> {
     if line=="#EXT-X-KEY:METHOD=NONE" {return .Some(.Clear)}
     let prefix="#EXT-X-KEY:"
-    if !line.starts_with(prefix) {return .None}
     let attrs=line[prefix.len()..line.len()].clone().split(",")
     if attrs.len()<2 || attrs.len()>5 {return .None}
     let seen:Set<str>=Set.new()

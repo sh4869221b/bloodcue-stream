@@ -89,7 +89,6 @@ pub const SLOT_LIMIT:u64=134217728
 /// Reserve independently so one long AAC fragment does not inflate every
 /// other slot in the same (31-bit) sidx reference.
 priv fn lay_out(mut plan:SeekPlan,video:[Part],audio:[Part],bandwidth:u64) -> Option<u64> {
-    if plan.groups.len()!=video.len() || bandwidth>1000000000 {return .None}
     let rate=if bandwidth==0 {16000000u64} else {bandwidth}
     let offset=0u64
     let largest=0u64

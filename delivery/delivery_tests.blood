@@ -62,6 +62,33 @@ test "playlists become opaque scoped paths, including renditions and init fragme
     }
 }
 
+test "only an exact URI field names a route, even next to quoted audio names" {
+    let root=initial(TEST_ROOT).get()?
+    let t=routes(root,54001,TEST_KEY).get()?
+    let media="#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\","
+    let stream="\n#EXT-X-STREAM-INF:BANDWIDTH=600000,AUDIO=\"g\"\nvideo.m3u8"
+    let uri="URI=\"audio.m3u8?id=uri,2\""
+    for name in ["NAME=\"Yuri\"","NAME=\"ゆり, URI=YURI\""] {
+        for fields in ["$name,$uri","$uri,$name"] {
+            let changed=rewrite(mut t,root,"$media$fields$stream").get()?
+            let v=variant(t,changed).get()?
+            assert changed.contains(name) && !changed.contains("audio.m3u8")
+            assert v.audio==1 && v.video==2 && t.items[v.audio].path=="/hls/synthetic/audio.m3u8?id=uri,2"
+        }
+    }
+    let embedded=rewrite(mut t,root,"${media}NAME=\"Yuri\"$stream").get()?
+    assert variant(t,embedded).get()?.audio==0
+    assert rewrite(mut t,root,"#EXTM3U\n#EXTINF:2.0,Yuri\nvideo.m3u8").get()?.contains("2.0,Yuri")
+    assert rewrite(mut t,root,"#EXTM3U\n#EXTINF:2.0,Yuri https://other.test/") is .None
+    for bad in ["uri=\"a\"","X-URI=\"a\"","URI =\"a\"","URI=a","URI=\"a\"suffix",
+        "URI=\"a\",\"b\"","URI=\"a","NAME=\"Yuri,$uri","NAME=\"Yuri\",$uri,URI=\"b\"",
+        "$uri,NAME=\"Yuri\",uri=\"b\"","$uri,NAME=\"https://other.test/\"","URI=\"//other.test/a\"",
+        "URI=\"https://other.test/a\"","URI=\"../../../audio.m3u8\""] {
+        assert rewrite(mut t,root,"$media$bad$stream") is .None
+    }
+    assert t.items.len()==3
+}
+
 test "HTTP reads require exact route, authority, method and a single bounded range" {
     let root=initial(TEST_ROOT).get()?
     let t=routes(root,54001,TEST_KEY).get()?
