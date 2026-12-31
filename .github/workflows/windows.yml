@@ -14,6 +14,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  contracts:
+    name: Check Stream preferences and Windows artifact contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          submodules: true
+      - name: Check the generated profiles and workflow handoff against this checkout
+        run: /usr/bin/python3 bloodcue-core/tools/ci_contracts.py Stream
+
   seek-media:
     name: Generate marked 216 s split HLS
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[seek-diagnostics]')
@@ -46,7 +59,7 @@ jobs:
 
   seek:
     name: Measure seek bar, native MF ranges and loopback body bytes
-    needs: [build, exploration, seek-media]
+    needs: [contracts, build, exploration, seek-media]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -214,7 +227,7 @@ jobs:
   windows:
     name: Stream Windows (${{ matrix.suite }})
     runs-on: windows-latest
-    needs: [build, exploration]
+    needs: [contracts, build, exploration]
     timeout-minutes: 23
     strategy:
       # A second UI process on the same desktop can steal focus or affect timing.
@@ -455,7 +468,7 @@ jobs:
   # this job too. Only the immutable input ID used above may become a distribution.
   native:
     name: Stream Windows entry, shared controls and session tests
-    needs: [build, exploration, windows, seek-media, seek]
+    needs: [contracts, build, exploration, windows, seek-media, seek]
     if: ${{ !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 5
@@ -468,6 +481,7 @@ jobs:
       - name: Require every selected check to pass
         shell: pwsh
         env:
+          CONTRACTS: ${{ needs.contracts.result }}
           BUILD: ${{ needs.build.result }}
           WINDOWS_TESTS: ${{ needs.windows.result }}
           DELIVERY: ${{ needs.exploration.result }}
@@ -477,7 +491,8 @@ jobs:
             ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
                 contains(github.event.pull_request.body, '[seek-diagnostics]') && 'success' || 'skipped' }}
         run: |
-          if ($env:BUILD -cne 'success' -or $env:WINDOWS_TESTS -cne 'success' -or $env:DELIVERY -cne 'success' -or
+          if ($env:CONTRACTS -cne 'success' -or $env:BUILD -cne 'success' -or
+              $env:WINDOWS_TESTS -cne 'success' -or $env:DELIVERY -cne 'success' -or
               $env:MEDIA -cne $env:EXPECT_SEEK -or $env:SEEK -cne $env:EXPECT_SEEK) {
             throw 'Incomplete Stream verification'
           }
