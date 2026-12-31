@@ -45,25 +45,69 @@ pub fn routes(root:Resource,port:u64,key:str) -> Option<Routes> {
     .Some(move t)
 }
 
+// Rewrite and selection must agree on field boundaries. Quoted values may
+// contain commas or the letters URI, but HLS has no escape for a quote.
+@derive(Copy)
+priv struct Field { equals:u64,first:u64,end:u64,quoted:bool }
+priv fn next_field(line:str,mut i:u64) -> Option<Field> {
+    let key=i
+    while i<line.len() && line.byte(i)!='=' {
+        if line.byte(i)==',' || line.byte(i)=='"' {return .None}
+        i+=1
+    }
+    if i==key || i==line.len() {return .None}
+    let equals=i
+    i+=1
+    let quoted=i<line.len() && line.byte(i)=='"'
+    if quoted {i+=1}
+    let first=i
+    while i<line.len() && line.byte(i)!=(if quoted {'"'} else {','}) {
+        if line.byte(i)=='"' {return .None}
+        i+=1
+    }
+    let end=i
+    if quoted {
+        if i==line.len() {return .None}
+        i+=1
+    }
+    if i<line.len() {
+        if line.byte(i)!=',' {return .None}
+        i+=1
+    }
+    .Some(Field {equals,first,end,quoted})
+}
+
 priv fn attribute(mut t:Routes,base:Resource,move line:str) -> Option<str> {
     let lower=std.text.ascii_lower_str(line)
     if lower.starts_with("#ext-x-define") || lower.starts_with("#ext-x-content-steering") ||
        lower.contains("{$") || lower.contains("\\") {return .None}
     // EXT-X-MEDIA, MAP, KEY, PART, PRELOAD-HINT and iframe variants
     // have at most one URI attribute. Unknown spellings never pass through.
-    let pos=lower.find("uri") ?? lower.len()
-    if pos==lower.len() {
+    let uri:Option<Field>=.None
+    // EXTINF has a free-form title after its duration, not an attribute list.
+    if lower.contains("uri") && !(line.starts_with("#EXTINF:") && !line.contains("=") && interval(line) is .Some(_)) {
+        let at=line.find(":") ?? return .None
+        if lower[0..at].contains("uri") {return .None}
+        let i=at+1
+        while i<line.len() {
+            let key=i
+            let f=next_field(line,mut i)?
+            if line[key..f.equals]=="URI" {
+                if !f.quoted || uri is .Some(_) {return .None}
+                uri=.Some(f)
+            } else if lower[key..f.equals].contains("uri") || (!f.quoted && lower[f.first..f.end].contains("uri")) {
+                return .None
+            }
+        }
+    }
+    let .Some(field)=uri else {
         if lower.contains("://") {return .None}
         return .Some(move line)
     }
-    if line.len()<pos+6 || line[pos..pos+5]!="URI=\"" || pos==0 ||
-       (line.byte(pos-1)!=',' && line.byte(pos-1)!=':') {return .None}
-    let rest=line[pos+5..line.len()].clone()
-    let end=rest.find("\"") ?? return .None
-    let head=line[0..pos+5].clone()
-    let tail=rest[end..rest.len()].clone()
-    if head.contains("://") || tail.contains("://") || std.text.ascii_lower_str(tail).contains("uri") {return .None}
-    let resource=resolve(base,rest[0..end].clone())?
+    let head=line[0..field.first].clone()
+    let tail=line[field.end..line.len()].clone()
+    if head.contains("://") || tail.contains("://") {return .None}
+    let resource=resolve(base,line[field.first..field.end].clone())?
     if line.starts_with("#EXT-X-KEY:") {
         if resource.origin!=.Delivery || playlist(resource) {return .None}
         resource.key_only=true

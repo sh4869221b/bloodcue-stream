@@ -173,7 +173,8 @@ pub fn timed_movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64,mu
     timing.source=header.head[8]
     timing.output=timing.source
     timing.ticks=movie_ticks(v.duration,header.scale)
-    for c in header.clocks {if c.track==header.id {timing.video_hz=c.scale}}
+    let video_track=if split {1u64} else {header.id}
+    for c in header.clocks {if c.track==video_track {timing.video_hz=c.scale}}
     let result=Movie {video_id:header.id,sound:if split {2u64} else {header.sound},duration:v.duration}
     if split {
         let h=parse_init(sound,true,true) ?? fail .AudioInit
@@ -205,7 +206,7 @@ pub fn timed_movie(v:Rendition,a:Rendition,init:[u8],sound:[u8],bandwidth:u64,mu
     result.max_slot=lay_out(mut plan,v.parts,a.parts,bandwidth) ?? fail .Layout
     result.groups=move plan.groups
     let index:Vec<u8>=[]
-    for value in [0u64,if split {1u64} else {result.video_id},1000000,0,0,plan.spans.len()] {
+    for value in [0u64,video_track,1000000,0,0,plan.spans.len()] {
         word(mut index,value)
     }
     // MF rounds HTTP reads down to a block boundary before a moof.

@@ -86,9 +86,18 @@ priv fn check_quality(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} 
 }
 priv fn probe_journey(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     let app=App {}
-    let clean=Launch {profile:q.profile.clone(),explicit:true}
+    let clean=Launch {profile:q.profile.clone(),explicit:true,media:"restoreprobe"}
     if (try setup(mut app,clean)) is .Err(_) {return 101u8}
     defer {cleanup(mut app)}
+    // Fail the initial verification before the first pump can submit the
+    // launch search. The real catalog worker must finish as a guest.
+    app.account.mode=.Restore
+    app.account.phase=.Checking
+    uncertain_check(mut app,WEB_VERIFY_ERROR)
+    if !browse_ready(mut app,.Search,1) || app.m.collection.page.service!=.Public ||
+        app.m.collection.pending is .Some(_) || app.m.collection.running is .Some(_) ||
+        app.m.lib.loading || signed_in(app.account) || app.m.lib.filter!="restoreprobe" {return 126u8}
+    log("journey=public-launch-after-check-failure")
     if !seed_session(mut app,.Remember) || !advance_test(mut app,100) || !no_browser(app) {return 102u8}
     if !query_box(mut app,"合成テスト",false) || !browse_ready(mut app,.Search,1) ||
         app.m.collection.page.service!=.Signed {return 103u8}

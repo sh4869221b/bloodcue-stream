@@ -23,19 +23,8 @@ priv fn field_value(line:str,name:str) -> Option<str> {
     let i=at+1
     while i<line.len() {
         let key=i
-        while i<line.len() && line.byte(i)!='=' {i+=1}
-        if i==line.len() {return .None}
-        let found=line[key..i]==name
-        i+=1
-        let quoted=i<line.len() && line.byte(i)=='"'
-        if quoted {i+=1}
-        let first=i
-        while i<line.len() && (if quoted {line.byte(i)!='"'} else {line.byte(i)!=','}) {i+=1}
-        if quoted && i==line.len() {return .None}
-        if found {return .Some(line[first..i].clone())}
-        if quoted {i+=1}
-        if i==line.len() || line.byte(i)!=',' {return .None}
-        i+=1
+        let field=next_field(line,mut i)?
+        if line[key..field.equals]==name {return .Some(line[field.first..field.end].clone())}
     }
     .None
 }

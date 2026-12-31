@@ -45,10 +45,23 @@ priv fn check_delivery_refresh(mut app:App) -> bool needs {Win,Callbacks,Com,std
     if !settled(mut app) || !advance_test(mut app,100) || old==app.p.v.reader ||
         !renew_preserved(app,at,comments,revision) {return false}
     log("journey=renewed-native-no-login")
+    // The first refresh preserved a manual pause. Give the two existing
+    // windows ownership of a fresh pause for the reconnect.
+    control_playback(mut app,.Toggle)
+    app.m.config.pause_dialogs=true
+    service_dialog_pause(mut app)
+    if app.dialog_pause!=.Owned(app.media_generation) || app.p.t.state!=.Paused {return false}
+    at=app.p.t.media
     let active=app.p.v.reader
     if !child_click(mut app,SETTINGS,RECONNECT) || !settled(mut app) || !advance_test(mut app,100) ||
         active==app.p.v.reader || !renew_preserved(app,at,comments,revision) {return false}
     log("journey=manual-reconnect-kept-state")
+    app.m.config.pause_dialogs=false
+    service_dialog_pause(mut app)
+    if app.p.t.state!=.Playing || !app.p.a.running || app.dialog_pause!=.Idle {return false}
+    log("journey=reconnect-released-dialog-pause")
+    control_playback(mut app,.Toggle)
+    at=app.p.t.media
     let before=app.p.v.reader
     queue_watch(mut app,"sm10","許可なし",0)
     if !settled(mut app) || !advance_test(mut app,150) || !app.m.problem || before!=app.p.v.reader ||

@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlsplit
 
-from hls_probe import get, wait_relay
+from hls_probe import get, probe_environment, wait_relay
 
 RESOLUTIONS = ("256x144", "1920x1080")
 SENTINEL = "synthetic-private-value"
@@ -74,9 +74,11 @@ def short_response(base, cut, total, partial):
         assert response.getheader("Cache-Control") == "no-store"
         # Read the known prefix first so even a reset can only indicate EOF
         # at the exact boundary. No sample data is written to disk or logs.
-        assert len(response.read(sent)) == sent
+        if len(response.read(sent)) != sent:
+            raise AssertionError("Truncated response before the corrupt group")
         try:
-            assert response.read(1) == b""
+            if response.read(1):
+                raise AssertionError("Unexpected response after the corrupt group")
         except ConnectionResetError:
             pass
     finally:
@@ -109,7 +111,7 @@ def trial(exe, folder, *, old=False, trace=True, decode=False, fault="", padded=
             (media / "part0.m4s").write_bytes(SENTINEL.encode())
         elif fault == "body":
             (media / "part1.m4s").write_bytes(SENTINEL.encode())
-        env = dict(os.environ, BLOOD_TRACE=str(int(trace)), BLOODCUE_RELAY="0" if decode else "1",
+        env = probe_environment(BLOOD_TRACE=str(int(trace)), BLOODCUE_RELAY="0" if decode else "1",
                    BLOODCUE_ENGINE="decode" if decode else "0", BLOODCUE_FIXTURE_STATUS=fault)
         cmd = [str(exe.resolve()), "--profile-dir", d, "--demo"]
         high = folder.name == RESOLUTIONS[1]
@@ -208,6 +210,8 @@ if __name__ == "__main__":
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--baseline", type=Path)
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("Relay checks require Python assertions")
     if not args.exe:
         generate(args.folder.resolve())
     else:

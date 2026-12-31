@@ -23,7 +23,7 @@ priv fn collection_toolbar(mut s:Screen,m:Model,r:Rect) needs {Win,Com,std.Unsaf
     }
     let label=rect(15.0,46.0,w-if available {131.0f32} else {30.0f32},27.0)
     fit_label(mut s,label,title,12.5,t.muted,false)
-    hit(mut s,903,label,title,false)
+    hit(mut s,LIBRARY_HINT,label,title,false)
     let search=rect(12.0,78.0,w-24.0,32.0)
     pill(s.paint,search,7.0,t.raised)
     let has_query=m.lib.filter!=""

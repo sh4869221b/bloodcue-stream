@@ -29,7 +29,6 @@ priv fn queue_watch(mut app:App,id:str,title:str,offset:u64) needs {Win} {
         return
     }
     cancel_open(mut app)
-    app.sources.wanted=.None
     app.m.software_retry=false
     app.m.pending=watch_address(id)
     app.m.diagnostics=Diagnosis {route:.Stream,stage:.Waiting,phase:.Authorize,since:Win.ticks()}

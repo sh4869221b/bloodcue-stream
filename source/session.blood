@@ -30,14 +30,24 @@ priv fn forget_private(mut m:Model) {
     m.lib.error=""
     m.lib.revision+=1
 }
+// A launch argument can be waiting for the first login check. Only a new,
+// public destination can proceed without a verified account or its history.
+priv fn revoke_pending_visit(mut m:Model,a:Account) {
+    let .Some(d)=m.collection.pending else {return}
+    let resume=a.mode==.Restore && a.current is .None && !m.config.offline && !m.config.clear_login &&
+        d.direction==.New && d.visit.query=="" && browse.request(d.visit.route,false,0) is .Some(_)
+    if !resume {m.collection.pending=.None}
+    m.lib.loading=resume || m.collection.running is .Some(_)
+}
+
 /// Run synchronously with revocation. A completed worker is still an
 /// old account's response until it has been installed on the UI thread.
 priv fn forget_source_session(mut app:App) needs {Win} {
     if app.m.collection.demo {return}
-    app.m.collection.pending=.None
     if app.sources.catalog_login is .Some(_) || browse.credentials(app.m.collection.page.service) {
         cancel_catalog(mut app)
     }
+    revoke_pending_visit(mut app.m,app.account)
     forget_private(mut app.m)
     app.s.dirty=true
 }
@@ -58,6 +68,47 @@ priv fn scan_catalog(mut app:App,d:browse.Destination) needs {Win,Callbacks,Com,
     if app.sources.catalog.thread==0 {finish_page(mut app,d,.Failed(.Network));return}
     app.m.collection.running=.Some(d.clone())
     app.m.lib.loading=true
+}
+
+test "a failed saved login keeps the public launch search and its bookmark target" {
+    let launch=parse_args(["散歩"])?
+    let route=browse.input(launch.media,browse.SearchOptions {}).get()?
+    let m=Model {}
+    m.lib.filter=launch.media.clone()
+    m.lib.loading=true
+    m.collection.pending=.Some(browse.destination(route))
+    let account=Account {mode:.Restore,phase:.Checking}
+    revoke_pending_visit(mut m,account)
+    forget_private(mut m)
+    revoke(mut account)
+    let pin=toolbar_pin(m).get()?
+    assert m.lib.loading && same_locator(pin.locator,.Service(route.clone()))
+    let next=m.collection.pending.take().get()?
+    let req=browse.request(next.visit.route,signed_in(account),0).get()?
+    assert req.service==.Public && issued_login(account) is .None
+    assert install_catalog(mut m,next,browse.decode(route,req.service,browse.sample(route))?)
+    assert m.lib.loaded && m.lib.visible.len()>0 && m.lib.filter=="散歩"
+}
+
+test "revocation drops private and account-bound visits without a stranded loading indicator" {
+    let m=Model {}
+    let a=Account {mode:.Restore,phase:.Checking}
+    m.lib.loading=true
+    m.collection.pending=.Some(browse.destination(browse.Route {section:.MyLists}))
+    revoke_pending_visit(mut m,a)
+    assert !m.lib.loading && m.collection.pending is .None && toolbar_pin(m) is .None
+    assert empty_collection(m)=="検索欄に入力して Enter"
+    let public=browse.Route {section:.Videos,key:"125"}
+    a.current=.Some(ProtectedLogin {cipher:"synthetic",binding:"test"})
+    m.lib.loading=true
+    m.collection.pending=.Some(browse.destination(public))
+    revoke_pending_visit(mut m,a)
+    assert !m.lib.loading && m.collection.pending is .None
+    m.collection.running=.Some(browse.destination(public))
+    m.collection.pending=.Some(browse.destination(browse.Route {section:.Mine,key:"12"}))
+    m.lib.loading=true
+    revoke_pending_visit(mut m,a)
+    assert m.lib.loading && m.collection.pending is .None && toolbar_visit(m).get()?.route==public
 }
 
 test "revocation keeps a current public listing without a path back to a private list" {

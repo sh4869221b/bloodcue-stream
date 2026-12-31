@@ -48,7 +48,7 @@ priv fn playlist_sample() -> str {
 }
 // Return the same owned bytes as the network layer, without any I/O.
 priv layer Fragments.Benchmark(text:str): Fragments {
-    fn fetch(resource:delivery.Resource,range:str) -> MediaChunk fails {browse.Failure} {
+    fn fetch(resource:delivery.Resource,range:str,view:u64) -> MediaChunk fails {browse.Failure} {
         MediaChunk {data:std.bytes.of_str(text),manifest:true}
     }
 }

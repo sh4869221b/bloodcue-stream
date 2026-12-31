@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hls_identity
 import http.client
+import json
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,12 @@ from urllib.parse import urlsplit
 
 
 DECODE_MARKERS = {"engine=decoded-video", "engine=decoded-pcm", "engine=decoded-seek"}
+
+
+def probe_environment(**settings):
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("BLOOD_", "BLOODCUE_"))}
+    env.update(settings)
+    return env
 
 
 def wait_phase(proc, trace: Path, phase: str, seconds: int) -> None:
@@ -51,6 +58,11 @@ def fixture(dest: Path, identity=False, hd=None, *, split_only=False) -> None:
     clip = Path(__file__).resolve().parents[1] / "bloodcue-core/testdata/sync.mp4"
     if hd:
         clip = hd.resolve()
+        video = json.loads(subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+            "stream=width,height,avg_frame_rate", "-of", "json", str(clip)]))["streams"]
+        if not video or (video[0]["width"], video[0]["height"], video[0]["avg_frame_rate"]) != (1920, 1080, "60/1"):
+            raise ValueError("--hd requires a 1920x1080 60 fps clip")
     if not split_only:
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(clip), "-c", "copy",
                         "-hls_playlist_type", "vod", "-hls_time", "2", "-hls_segment_type", "fmp4",
@@ -92,14 +104,19 @@ def fixture(dest: Path, identity=False, hd=None, *, split_only=False) -> None:
         hls_identity.generate(split)
 
 
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
 def get(base, path, method="GET", headers=None):
     conn = http.client.HTTPConnection("127.0.0.1", base.port, timeout=6)
     try:
         conn.request(method, path, headers=headers or {})
         resp = conn.getresponse()
         body = resp.read()
-        assert resp.getheader("Cache-Control") == "no-store"
-        assert "Set-Cookie" not in resp.headers and "Location" not in resp.headers
+        require(resp.getheader("Cache-Control") == "no-store", "Relay response can be cached")
+        require("Set-Cookie" not in resp.headers and "Location" not in resp.headers, "Relay set a cookie or redirected")
         return resp.status, resp.headers, body
     finally:
         conn.close()
@@ -107,66 +124,66 @@ def get(base, path, method="GET", headers=None):
 
 def manifest(base, path):
     status, headers, body = get(base, path)
-    assert status == 200 and headers.get_content_type() == "application/vnd.apple.mpegurl"
+    require(status == 200 and headers.get_content_type() == "application/vnd.apple.mpegurl", "Expected an HLS manifest")
     raw = body.decode()
-    assert raw.startswith("#EXTM3U\n") and "domand" not in raw and "file:" not in raw
+    require(raw.startswith("#EXTM3U\n") and "domand" not in raw and "file:" not in raw, "Unexpected relay manifest content")
     links = re.findall(r'http://[^"\s]+', raw)
-    assert get(base, path)[2].decode() == raw
+    require(get(base, path)[2].decode() == raw, "Repeated manifest changed")
     for link in links:
         ref = urlsplit(link)
-        assert ref.netloc == base.netloc and ref.scheme == "http"
+        require(ref.netloc == base.netloc and ref.scheme == "http", "Unexpected HLS destination")
     return links
 
 
 def verify(url, media: Path, separate=False):
     base = urlsplit(url)
-    assert base.scheme == "http" and base.hostname == "127.0.0.1" and base.port
-    assert re.fullmatch(r"/[a-f0-9]{48}/0\.m3u8", base.path)
+    require(base.scheme == "http" and base.hostname == "127.0.0.1" and base.port, "Expected a loopback relay")
+    require(re.fullmatch(r"/[a-f0-9]{48}/0\.m3u8", base.path), "Unexpected relay path")
     links = manifest(base, base.path.removesuffix("0.m3u8") + "index.m3u8")
     if separate:
-        assert len(links) == 2 and len(set(links)) == 2
+        require(len(links) == 2 and len(set(links)) == 2, "Expected two distinct tracks")
         master = links
         links, names = [], []
         for link, kind in zip(master, ("a", "v")):
             sub = manifest(base, urlsplit(link).path)
-            assert 9 <= len(sub) <= 10
+            require(9 <= len(sub) <= 10, "Unexpected track fragment count")
             links.extend(sub)
             names.append(f"{kind}-init.cmf{kind}")
             names.extend(f"{kind}{i}.cmf{kind}" for i in range(len(sub)-1))
     else:
         names = ["init.mp4"] + [f"part{i}.m4s" for i in range(8)]
-    assert len(links) == len(names) == len(set(links))
+    require(len(links) == len(names) == len(set(links)), "Missing or repeated media links")
     for link, name in zip(links, names):
         ref = urlsplit(link)
-        assert ref.netloc == base.netloc and ref.scheme == "http"
         expected = (media / name).read_bytes()
         status, headers, body = get(base, ref.path)
-        assert status == 200 and body == expected and int(headers["Content-Length"]) == len(expected)
+        require(status == 200 and body == expected and int(headers["Content-Length"]) == len(expected), "Media payload mismatch")
         status, headers, body = get(base, ref.path, "HEAD")
-        assert status == 200 and not body and int(headers["Content-Length"]) == len(expected)
+        require(status == 200 and not body and int(headers["Content-Length"]) == len(expected), "Invalid media HEAD response")
         status, headers, body = get(base, ref.path, headers={"Range": "bytes=2-43"})
-        assert status == 206 and body == expected[2:44]
-        assert headers["Content-Range"] == f"bytes 2-43/{len(expected)}"
+        require(status == 206 and body == expected[2:44], "Invalid partial response")
+        require(headers["Content-Range"] == f"bytes 2-43/{len(expected)}", "Invalid partial response range")
         status, headers, body = get(base, ref.path, headers={"Range": "bytes=-17"})
-        assert status == 206 and body == expected[-17:]
-    for method, path, headers in [
+        require(status == 206 and body == expected[-17:], "Invalid suffix range")
+    rejected = [
             ("POST", base.path, {}), ("GET", "/wrong/0.m3u8", {}),
             ("GET", base.path + "?view=1", {}), ("HEAD", base.path + "?view=1", {}),
             ("GET", base.path + "?upstream=x", {}), ("GET", base.path, {"Host": "example.invalid"}),
-            ("GET", base.path, {"Range": "bytes=3-2"}), ("GET", "/missing", {})]:
-        assert get(base, path, method, headers)[0] == 404
+            ("GET", base.path, {"Range": "bytes=3-2"}), ("GET", "/missing", {}),
+            ("GET", base.path + "?view=1", {"Range": "bytes=0-511"})]
+    for method, path, headers in rejected:
+        require(get(base, path, method, headers)[0] == 404, "Expected HTTP 404")
     status, headers, body = get(base, base.path, "HEAD")
-    assert status == 200 and not body and headers.get_content_type() == "video/mp4"
-    assert get(base, base.path + "?view=1", headers={"Range": "bytes=0-511"})[0] == 404
+    require(status == 200 and not body and headers.get_content_type() == "video/mp4", "Invalid movie HEAD response")
     total = int(headers["Content-Length"])
     status, headers, body = get(base, base.path, headers={"Range": "bytes=0-511"})
-    assert status == 206 and body[4:8] == b"ftyp" and b"moov" in body
-    assert headers["Content-Range"] == f"bytes 0-511/{total}"
-    assert get(base, base.path, headers={"Range": "bytes=-16"})[2] == bytes(16)
-    assert get(base, base.path, headers={"Range": f"bytes={total}-"})[0] == 416
+    require(status == 206 and body[4:8] == b"ftyp" and b"moov" in body, "Invalid MP4 prefix")
+    require(headers["Content-Range"] == f"bytes 0-511/{total}", "Invalid MP4 prefix range")
+    require(get(base, base.path, headers={"Range": "bytes=-16"})[2] == bytes(16), "Invalid movie trailer")
+    require(get(base, base.path, headers={"Range": f"bytes={total}-"})[0] == 416, "Expected HTTP 416")
     count = len(names)
     print(f"relay=verified manifest={3 if separate else 1} init={2 if separate else 1} "
-          f"fragments={count - (2 if separate else 1)} head={count} ranges={2*count} refused=6")
+          f"fragments={count - (2 if separate else 1)} head={count} ranges={2*count} refused={len(rejected)}")
 
 
 def launch(args, reader_port=None):
@@ -179,7 +196,7 @@ def launch(args, reader_port=None):
         media = directory / "mock-hls"
         source = args.fixture or (directory / "inputs")
         if not args.fixture:
-            fixture(source, args.identity, split_only=args.split)
+            fixture(source, args.identity, hd=args.hd, split_only=args.split)
         protected = args.identity and not control
         origin = source / "identity" if protected else source / "split" if args.split else source
         shutil.copytree(origin, media, ignore=shutil.ignore_patterns("split", "identity"))
@@ -191,7 +208,7 @@ def launch(args, reader_port=None):
         cmd = ([] if windows else ["wine64"]) + [str(args.exe.resolve()), "--profile-dir", path, "--demo"]
         if args.whole or args.journey or args.decode:
             args.engine = True
-        env = dict(os.environ, BLOODCUE_HLS_END="1" if args.whole else "0",
+        env = probe_environment(BLOODCUE_HLS_END="1" if args.whole else "0",
                    BLOODCUE_RELAY="0" if args.engine else "1",
                    BLOODCUE_HLS_STALL_MS=str(args.stall_ms or 0),
                    BLOODCUE_ENGINE="decode" if args.decode else "1" if args.engine else "0", BLOOD_TRACE="1")
@@ -226,7 +243,8 @@ def launch(args, reader_port=None):
             if args.decode:
                 required = DECODE_MARKERS
             if args.journey:
-                required = {"journey=stream-reselect-kept-position", "journey=signed-grant", "journey=public-grant", "journey=expired-media-url",
+                required = {"journey=public-launch-after-check-failure", "journey=reconnect-released-dialog-pause",
+                            "journey=stream-reselect-kept-position", "journey=signed-grant", "journey=public-grant", "journey=expired-media-url",
                             "journey=renewed-native-no-login", "journey=manual-reconnect-kept-state",
                             "journey=permit-unauthorized", "journey=permit-401-kept-session",
                             "journey=public-playback-no-webview", "journey=native-signed-row-public-thumbnail", "journey=anonymous-labels", "journey=signed-search", "journey=automatic", "journey=double-click-native-stream-audio-comments",
@@ -326,6 +344,8 @@ if __name__ == "__main__":
     opts = p.parse_args()
     if not __debug__:
         p.error("HLS checks require Python assertions")
+    if opts.hd and opts.fixture:
+        p.error("--hd generates a new fixture and cannot be used with --fixture")
     if opts.suite and (not opts.identity or not opts.stall_ms or not opts.exe or opts.engine or opts.generate):
         p.error("--suite requires --exe, --identity and --stall-ms, without --engine or --generate")
     if opts.stall_ms and not (opts.decode or opts.journey or opts.suite):

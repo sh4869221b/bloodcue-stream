@@ -16,6 +16,7 @@ priv fn replace_delivery(mut app:App,choice:delivery.Quality,reconnect:bool) -> 
     app.m.diagnostics.phase=if reconnect {.Reconnect} else {.Quality}
     ticket.quality=choice
     ticket.kind=.Refresh
+    app.refresh_generation=ticket.generation
     ticket.renewed=reconnect
     app.sources.wanted=.Some(move ticket)
     true
@@ -48,6 +49,7 @@ priv fn retry_relay(mut app:App,ticket:PendingWatch) needs {Win,Com,std.Unsafe} 
     app.m.diagnostics.phase=.Reconnect
     retry.quality=ticket.quality
     retry.kind=ticket.kind
+    if retry.kind==.Refresh {app.refresh_generation=retry.generation}
     retry.renewed=true
     app.sources.wanted=.Some(move retry)
     tell(mut app.m,"新しい配信先に接続しています…",false)
