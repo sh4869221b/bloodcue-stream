@@ -56,7 +56,9 @@ priv fn catalog_stamp(raw:str) -> str {
 }
 priv fn result_entry(card:browse.Card,demo:bool,r:browse.Route) -> Entry {
     let entry=card_entry(card,demo)
-    if card.masked || !card.playable || !browse.search(r.section) {return move entry}
+    if card.masked || !card.playable || card.route.section!=.Watch || !browse.valid(card.route) {return move entry}
+    entry.tags=card.tags.clone()
+    if !browse.search(r.section) {return move entry}
     let value=match r.order {
         .Views=>card.views.clone(),.Likes=>card.likes.clone(),.Comments=>card.comments.clone(),.Lists=>card.lists.clone()
         .Date=>catalog_stamp(card.date),.CommentDate=>catalog_stamp(card.latest)
@@ -80,4 +82,59 @@ test "the selected sort metric distinguishes unavailable, zero and dated results
     q.order=.Date
     assert result_entry(item,true,q).subtitle=="投稿日時 2026-01-03 00:05 +09:00"
     assert catalog_stamp("2026-02-30T00:05:00+09:00")==""
+}
+
+test "video rows expose only existing tags and follow late catalog labels" {
+    let card=browse.Card {route:browse.Route {section:.Watch,key:"sm12"}}
+    let q=browse.Route {section:.Search,key:"散歩"}
+    assert result_entry(card,false,q).tags.len()==0
+    assert browse.supplement(mut card,[browse.LabelUpdate {id:"sm12",tags:["散歩","旅"]}])
+    for section in [browse.Section.Search,.Tag,.Videos,.List,.Mine,.Series] {
+        let row=result_entry(card,false,browse.Route {section,key:"42"})
+        assert row.tags.len()==2 && row.tags[1]=="旅"
+    }
+    let m=Model {}
+    assert install_catalog(mut m,browse.destination(q),browse.Page {items:[card.clone()]})
+    let context=file_popup(m,0,20.0,20.0)
+    let search=false
+    for choice in context.items {
+        if choice.id==CATALOG_TAGS+1 && !choice.disabled && choice.title=="旅" {search=true}
+    }
+    assert search && linked_route(card,browse.Page {},CATALOG_TAGS+1).get()?==browse.Route {section:.Tag,key:"旅"}
+    let more=remaining_tags(m.lib,MORE_TAG_ID+ROW_ID,Rect {})
+    assert more.items.len()==1 && more.items[0].title=="旅" && more.items[0].disabled && more.items[0].id==0
+    card.masked=true
+    assert result_entry(card,false,q).tags.len()==0
+    card.masked=false
+    card.playable=false
+    assert result_entry(card,false,q).tags.len()==0
+    card.playable=true
+    card.route.section=.List
+    card.route.key="1"
+    assert result_entry(card,false,q).tags.len()==0
+}
+
+test "tag buttons follow the drawn page and disappear after reflow" {
+    let m=Model {}
+    m.lib.prefs.show=true
+    m.lib.rows=[Entry {name:"先頭"},Entry {name:"次",tags:["旅","散歩"]}]
+    m.lib.visible=[0,1]
+    m.lib.revision=8
+    let s=Screen {rows_drawn:8}
+    let panel=window_layout(s,m).library
+    let step=grid_size(m.lib.prefs)
+    let row=rect(0.0,panel_rows(panel).y+step,panel.w,step)
+    let id=MORE_TAG_ID+ROW_ID+1
+    hit(mut s,ROW_ID+1,row,"",false)
+    hit(mut s,id,rect(160.0,row.y+20.0,28.0,16.0),"",false)
+    assert locate(s,168.0,row.y+22.0)==id && valid_tag_hit(s,m,id)
+    assert !valid_tag_hit(s,m,MORE_TAG_ID+1)
+    m.lib.top=1
+    assert !valid_tag_hit(s,m,id)
+    m.lib.top=0
+    m.lib.prefs.width+=40
+    assert !valid_tag_hit(s,m,id)
+    m.lib.prefs.width-=40
+    m.lib.revision+=1
+    assert !valid_tag_hit(s,m,id)
 }
