@@ -103,11 +103,11 @@ test "a pending pin follows only the exact requested destination until a useful 
 test "empty catalog text distinguishes scope, narrowing, hidden rows and later pages" {
     let v=browse.Visit {route:browse.Route {section:.Videos,key:"1234"}}
     let p=browse.Page {}
-    assert empty_result(v,p).contains("1234")
+    std.test.assert_contains("empty author page", empty_result(v,p), "1234")
     v.route.page=2
-    assert empty_result(v,p).contains("前のページ")
+    std.test.assert_contains("later page", empty_result(v,p), "前のページ")
     p.unavailable=3
-    assert empty_result(v,p).contains("3 件")
+    std.test.assert_contains("unavailable rows", empty_result(v,p), "3 件")
     v.query="合成"
-    assert empty_result(v,p).contains("絞り込み解除")
+    std.test.assert_contains("active filter", empty_result(v,p), "絞り込み解除")
 }
