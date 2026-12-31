@@ -202,7 +202,6 @@ priv fn install_catalog(mut m:Model, d:browse.Destination, move page:browse.Page
 
 priv fn finish_page(mut app:App, d:browse.Destination, move reply:CatalogReply) needs {Win,Callbacks,std.Unsafe} {
     app.m.lib.loading=false
-    app.m.collection.running=.None
     app.s.dirty=true
     let problem=match move reply {
         .Failed(reason) => reason
