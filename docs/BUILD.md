@@ -66,4 +66,4 @@ CI では長い動画での時刻計算を、432 秒分の合成メタデータ�
 
 同じリポジトリの PR 本文に `[windows-artifact]` を含めて実行すると、Windows 検査を通過し SHA-256 を再照合した通常版 ZIP と `SHA256SUMS.txt` だけを `stream-diagnostics-<PR の head SHA>` として 7 日間保存します。
 
-Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/1e3fa914f877919044fd2a288612ab7be7eb26c9/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに未使用の版タグを作成し、その版のリリースノート（[v0.1.14 の例](releases/v0.1.14.md)）とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。
+Windows の目視確認には [確認票](https://github.com/sh4869221b/bloodcue-core/blob/1e3fa914f877919044fd2a288612ab7be7eb26c9/docs/NUCBOX.md) を使います。main の Windows ジョブは通常版の検査成功後に `stream-windows-<commit>` を 1 日間保存します。公開するときは対象の main と Core の CI 成功、レビュー、バージョンと既存タグを確認します。検査済みの ZIP と SHA256SUMS.txt のみを取り出し、アプリと Core のコミットおよび SHA-256 を再確認します。main と同一のコミットに未使用の版タグを作成し、その版のリリースノート（[v0.1.15 の例](releases/v0.1.15.md)）とこの 2 ファイルを GitHub Release に使います。公開時に再ビルドしません。Scoop は公開後に別途更新します。

@@ -1,6 +1,6 @@
 # BloodCue Stream
 
-[**Windows x64 v0.1.14**](https://github.com/sh4869221b/bloodcue-stream/releases/tag/v0.1.14) ・ [更新内容](docs/releases/v0.1.14.md) ・ [Windows CI](https://github.com/sh4869221b/bloodcue-stream/actions/workflows/windows.yml) ・ [機能対照表](docs/PARITY.md) ・ [ビルド](docs/BUILD.md)
+[**Windows x64 v0.1.15**](https://github.com/sh4869221b/bloodcue-stream/releases/tag/v0.1.15) ・ [更新内容](docs/releases/v0.1.15.md) ・ [Windows CI](https://github.com/sh4869221b/bloodcue-stream/actions/workflows/windows.yml) ・ [機能対照表](docs/PARITY.md) ・ [ビルド](docs/BUILD.md)
 
 ニコニコ動画を検索して視聴する Windows x64 プレイヤーです。検索、一覧、サムネイル、映像、音声、コメント、設定は Blood のネイティブ実装です。
 
@@ -37,7 +37,7 @@ D3D12 は対応 GPU で、条件を満たすプログレッシブ H.264（8 ビ�
 
 ## インストール
 
-[配布ページ](https://github.com/sh4869221b/bloodcue-stream/releases/tag/v0.1.14) の `BloodCue-Stream-win-x64.zip` と `SHA256SUMS.txt` を照合して新しいフォルダーに展開します。[Scoop バケット](https://github.com/sh4869221b/scoop-bucket) に登録後は `scoop install sh4869221b/bloodcue-stream` でも導入できます。インストール済みの場合はアプリを終了し、`scoop update bloodcue-stream` を実行します。Local とは別の設定とログイン状態を使います。
+[配布ページ](https://github.com/sh4869221b/bloodcue-stream/releases/tag/v0.1.15) の `BloodCue-Stream-win-x64.zip` と `SHA256SUMS.txt` を照合して新しいフォルダーに展開します。[Scoop バケット](https://github.com/sh4869221b/scoop-bucket) に登録後は `scoop install sh4869221b/bloodcue-stream` でも導入できます。インストール済みの場合はアプリを終了し、`scoop update bloodcue-stream` を実行します。Local とは別の設定とログイン状態を使います。
 
 実行ファイルは未署名です。Windows 10 / 11 x64、AVX2、Media Foundation、Direct3D 11 と音声出力を使います。WebView2 は利用者が明示的に公式ログインを開いたときだけ必要です。認証済みセッションの再利用には Windows のユーザー保護を使用します。
 
