@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlsplit
 
-from hls_probe import get, wait_relay
+from hls_probe import get, probe_environment, wait_relay
 from relay_diagnostics import diagnostics
 
 
@@ -132,7 +132,7 @@ def probe(exe, folder, scale, *, old=False, decode=False, gap=None):
             audio.write_text(text[:index] + f"#EXTINF:{rest//1000000}.{rest%1000000:06d}" +
                              text[text.index(",", index):])
             assert sum(intervals(audio)) == 432_000_000 + gap
-        env = dict(os.environ, BLOOD_TRACE="1", BLOODCUE_RELAY="0" if decode else "1",
+        env = probe_environment(BLOOD_TRACE="1", BLOODCUE_RELAY="0" if decode else "1",
                    BLOODCUE_ENGINE="decode" if decode else "0", BLOODCUE_LONG_CLOCK="1")
         cmd = [str(exe.resolve()), "--profile-dir", d, "--demo"]
         if decode:
@@ -191,14 +191,20 @@ if __name__ == "__main__":
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--baseline", type=Path)
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("Relay checks require Python assertions")
+    if bool(args.exe) != bool(args.baseline):
+        parser.error("--exe and --baseline are required together for the duration comparison")
     if not args.exe:
         generate(args.folder)
     else:
         reference = probe(args.baseline, args.folder, 1000, old=True)
         probe(args.baseline, args.folder, 10_000_000, old=True)
         probe(args.baseline, args.folder, 10_000_000, old=True, decode=True)
-        assert probe(args.exe, args.folder, 1000) == reference
-        assert probe(args.exe, args.folder, 10_000_000) == reference
+        for scale in (1000, 10_000_000):
+            index = probe(args.exe, args.folder, scale)
+            if index != reference:
+                raise AssertionError(f"Changed seek index at timescale {scale}")
         probe(args.exe, args.folder, 10_000_000, decode=True)
         probe(args.exe, args.folder, 10_000_000, gap=2_000_000)
         probe(args.exe, args.folder, 10_000_000, gap=2_000_001)

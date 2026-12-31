@@ -9,10 +9,12 @@ priv fn trial_source(mut app:App,changed:bool) needs {Win} {
     if changed {app.m.collection.prefs.quality=.Economy}
     app.m.media_title="同期テスト"
 }
-priv fn trial_resume(app:App) -> u64 needs {Win} {
+priv fn trial_resume(app:App) -> Option<u64> needs {Win} {
     let doc=open_doc(app.source_store.path,app.source_store.limit)
     let prefs=load_stream(mut doc)
-    if doc.writable && prefs.last_id==app.m.watch_id && prefs.quality==app.m.collection.prefs.quality {
-        prefs.last_time
-    } else {0u64}
+    if !doc.writable || doc.raw=="" || prefs.quality!=app.m.collection.prefs.quality {return .None}
+    if !app.m.config.resume {
+        if prefs.last_id!="" || prefs.last_time!=0 {return .None}
+    } else if prefs.last_id!=app.m.watch_id {return .None}
+    .Some(prefs.last_time)
 }
