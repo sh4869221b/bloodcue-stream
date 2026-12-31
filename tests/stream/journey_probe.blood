@@ -88,7 +88,7 @@ priv fn probe_journey(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     let clean=Launch {profile:q.profile.clone(),explicit:true}
     if (try setup(mut app,clean)) is .Err(_) {return 101u8}
     defer {cleanup(mut app)}
-    if !session_step(mut app,"seed") || !advance_test(mut app,100) || !no_browser(app) {return 102u8}
+    if !seed_session(mut app,.Remember) || !advance_test(mut app,100) || !no_browser(app) {return 102u8}
     if !query_box(mut app,"合成テスト",false) || !browse_ready(mut app,.Search,1) ||
         app.m.collection.page.service!=.Signed {return 103u8}
     let start=Win.ticks()

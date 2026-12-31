@@ -88,7 +88,19 @@ priv fn source_command(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,std.
     true
 }
 
+priv fn owner_copy_route(m:Model,c:browse.Card) -> Option<browse.Route> {
+    // Never treat an official (so) video as a user upload based on a numeric ID alone.
+    if m.collection.demo || c.route.section!=.Watch || !browse.valid(c.route) || c.route.key.starts_with("so") {return .None}
+    let v=browse.current(m.collection.trail)?
+    if !browse.search(v.route.section) {return .None}
+    linked_route(c,m.collection.page,CATALOG_OWNER)
+}
+
 priv fn activate_card(mut app:App,c:browse.Card,id:u64) needs {Win} {
+    if id==COPY_OWNER_VIDEOS {
+        if owner_copy_route(app.m,c) is .Some(r) {copy_route(mut app,r)}
+        return
+    }
     if !browse.valid(c.route) || !c.playable || c.masked {
         tell(mut app.m,browse.problem(.Refused),true)
         return
