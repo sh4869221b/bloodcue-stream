@@ -92,8 +92,17 @@ test "video rows expose only existing tags and follow late catalog labels" {
     for section in [browse.Section.Search,.Tag,.Videos,.List,.Mine,.Series] {
         let row=result_entry(card,false,browse.Route {section,key:"42"})
         assert row.tags.len()==2 && row.tags[1]=="旅"
-        assert linked_route(card,browse.Page {},CATALOG_TAGS+1).get()?==browse.Route {section:.Tag,key:"旅"}
     }
+    let m=Model {}
+    assert install_catalog(mut m,browse.destination(q),browse.Page {items:[card.clone()]})
+    let context=file_popup(m,0,20.0,20.0)
+    let search=false
+    for choice in context.items {
+        if choice.id==CATALOG_TAGS+1 && !choice.disabled && choice.title=="旅" {search=true}
+    }
+    assert search && linked_route(card,browse.Page {},CATALOG_TAGS+1).get()?==browse.Route {section:.Tag,key:"旅"}
+    let more=remaining_tags(m.lib,MORE_TAG_ID+ROW_ID,Rect {})
+    assert more.items.len()==1 && more.items[0].title=="旅" && more.items[0].disabled && more.items[0].id==0
     card.masked=true
     assert result_entry(card,false,q).tags.len()==0
     card.masked=false
