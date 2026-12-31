@@ -46,7 +46,7 @@ jobs:
 
   seek:
     name: Measure seek bar, native MF ranges and loopback body bytes
-    needs: [build, seek-media]
+    needs: [build, exploration, seek-media]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -80,6 +80,29 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  exploration:
+    name: Check seek accounting and explore delivery in isolation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          submodules: true
+      - name: Review Core pin
+        run: |
+          git rev-parse HEAD
+          git ls-tree HEAD bloodcue-core
+          python3 bloodcue-core/tools/pin.py
+      - name: Check seek trace accounting for overlapping and cancelled requests
+        run: python3 tests/hls_seek_test.py -v
+      - name: Verify the pinned toolchain
+        uses: ./bloodcue-core/tools/ci-setup
+      # No other process competes with the three-second budget for each target.
+      - name: Explore delivery properties and compare VM and native release cases
+        run: python3 -u bloodcue-core/tools/portable.py delivery
+
   build:
     name: Build Stream and verify the pinned Core
     runs-on: ubuntu-24.04
@@ -108,11 +131,6 @@ jobs:
         uses: ./bloodcue-core/tools/ci-setup
         with:
           hls: 'true'
-      # Keep the full three-second budget per target free of setup and compiler load.
-      - name: Explore delivery properties and compare VM and native release cases
-        run: python3 -u bloodcue-core/tools/portable.py delivery
-      - name: Check seek trace accounting for overlapping and cancelled requests
-        run: python3 tests/hls_seek_test.py -v
       - name: Test, cross-build and inspect the Windows ZIP
         id: player
         run: bloodcue-core/tools/ci-player.sh
@@ -193,11 +211,21 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ contains(github.event.pull_request.body, '[seek-diagnostics]') && 7 || 1 }}
 
-  native:
-    name: Stream Windows entry, shared controls and session tests
+  windows:
+    name: Stream Windows (${{ matrix.suite }})
     runs-on: windows-latest
-    needs: build
+    needs: [build, exploration]
     timeout-minutes: 23
+    strategy:
+      # A second UI process on the same desktop can steal focus or affect timing.
+      # The renderer experiment needs its original single desktop and frame files.
+      fail-fast: false
+      matrix:
+        suite: >-
+          ${{ fromJSON(
+            (github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present') && '["All"]' ||
+            (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')) &&
+            '["Package","Playback","Session","Daily"]' || '["Package","Playback","Session"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -213,20 +241,27 @@ jobs:
       - name: Verify application and Core identities
         shell: pwsh
         env:
+          APP_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           CORE_COMMIT: ${{ needs.build.outputs.core }}
         run: |
-          if ($env:CORE_COMMIT -cnotmatch '^[a-f0-9]{40}$' -or
+          if ($env:APP_COMMIT -cne (git rev-parse HEAD) -or
+              $env:CORE_COMMIT -cnotmatch '^[a-f0-9]{40}$' -or
               $env:CORE_COMMIT -cne (git rev-parse HEAD:bloodcue-core) -or
               $env:CORE_COMMIT -cne (git -C bloodcue-core rev-parse HEAD)) {
             throw 'Pinned Core checkout does not match the build'
           }
       - name: Start the extracted Windows ZIP with synthetic media
+        if: matrix.suite == 'Package' || matrix.suite == 'All'
         shell: pwsh
         env:
           SHA256: ${{ needs.build.outputs.archive }}
-        run: ./bloodcue-core/tests/windows-smoke.ps1 -Sha256 $env:SHA256 -Stream
+        run: |
+          ./bloodcue-core/tests/windows-smoke.ps1 -Sha256 $env:SHA256 -Stream
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath dist/BloodCue-Stream-win-x64.zip).Hash -ne $env:SHA256) {
+            throw 'The ZIP changed during playback'
+          }
       - name: Reproduce both reader failures and verify 1080p startup and long seeks
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[relay-diagnostics]')
+        if: (matrix.suite == 'Package' || matrix.suite == 'All') && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[relay-diagnostics]')
         shell: pwsh
         env:
           SHA256: ${{ needs.build.outputs.archive }}
@@ -248,12 +283,13 @@ jobs:
               (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$file").Hash -ne $env:SHA256) {
             throw 'Unexpected diagnostic archive'
           }
-          [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), "$env:SHA256  $file`n", [Text.Encoding]::ASCII)
       - name: Run the common UI, authentication and source contracts
+        if: matrix.suite == 'Playback' || matrix.suite == 'Session' || matrix.suite == 'All'
         shell: pwsh
         env:
+          SUITE: ${{ matrix.suite }}
           PROBE: ${{ needs.build.outputs.probe }}
-        run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE -SaveRendererFrames
+        run: ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $env:PROBE -Suite $env:SUITE -SaveRendererFrames
       - name: Verify H.264 order, seeks, PCM and both renderer requests through Stream's synthetic HLS relay
         if: >-
           !cancelled() && github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
@@ -266,6 +302,7 @@ jobs:
           python tests/hls_render.py --probe-sha $env:PROBE --motion-sha $env:MOTION
           --manifest-sha $env:MANIFEST --synthetic-pcm --runs 1 --logs dist/hls-trial
       - name: Verify identity HLS with loopback-only fixtures and native Media Foundation
+        if: matrix.suite == 'Session' || matrix.suite == 'All'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -276,14 +313,14 @@ jobs:
           & python @trial --decode
           if ($LASTEXITCODE -ne 0) { throw 'Identity HLS video, PCM or seek failed.' }
       - name: Compare 1080p60 AES-128 startup and seek on the same loopback segments
-        if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
+        if: (matrix.suite == 'Daily' || matrix.suite == 'All') && github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
         shell: pwsh
         env:
           OLD: ${{ needs.build.outputs.reference }}
           NEW: ${{ needs.build.outputs.probe }}
         run: python tests/hls_daily.py dist/daily-hls/identity dist/ReferenceProbe.exe $env:OLD dist/BloodCueStreamProbe.exe $env:NEW
       - name: Compare offline 1080p60 playback with the verified release
-        if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
+        if: (matrix.suite == 'Daily' || matrix.suite == 'All') && github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[daily-performance]')
         shell: pwsh
         env:
           SHA256: ${{ needs.build.outputs.archive }}
@@ -294,16 +331,6 @@ jobs:
           python bloodcue-core/tests/daily.py Stream dist/BloodCue-Stream-win-x64.zip $env:SHA256
           --software --seek --motion dist/daily-motion.mp4 $env:MOTION
           --probes dist/ReferenceProbe.exe $env:OLD dist/BloodCueStreamProbe.exe $env:NEW
-      - name: Retain the tested diagnostic build without fixture routes or test media
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '[relay-diagnostics]')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: stream-diagnostics-${{ github.event.pull_request.head.sha }}
-          path: |
-            dist/BloodCue-Stream-win-x64.zip
-            dist/SHA256SUMS.txt
-          retention-days: 7
-          if-no-files-found: error
       - name: Check HD playback, pitch and seeks against an independent synthetic PCM clock
         if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
         shell: pwsh
@@ -363,10 +390,8 @@ jobs:
         run: >-
           ./bloodcue-core/tests/native-video.ps1 -Product Stream -ProbeSha256 $env:PROBE
           -MotionSha256 $env:MOTION -OutputDirectory dist/diagnostics -CheckAvailability
-      - name: Verify the Windows-tested distribution and write its checksum
-        if: >-
-          (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-          (github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present')
+      - name: Verify the experiment ZIP and moving input for the hardware comparison
+        if: github.event_name == 'pull_request' && github.head_ref == 'experiment/d3d12-present'
         shell: pwsh
         env:
           SHA256: ${{ needs.build.outputs.archive }}
@@ -385,15 +410,6 @@ jobs:
             }
             Add-Content -LiteralPath dist/SHA256SUMS.txt -Value "$env:MOTION  daily-motion.mp4" -Encoding ascii
           }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        with:
-          name: stream-windows-${{ github.sha }}
-          path: |
-            dist/BloodCue-Stream-win-x64.zip
-            dist/SHA256SUMS.txt
-          retention-days: 1
-          if-no-files-found: error
 
       # Separate from the main distribution. No probe, account or profile data.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -432,5 +448,75 @@ jobs:
             bloodcue-core/tests/native-video.ps1
             bloodcue-core/tests/save-synthetic-frames.ps1
             bloodcue-core/tests/login-storage.ps1
+          retention-days: 7
+          if-no-files-found: error
+
+  # Keep the existing check name. A failed or missing dependency must fail
+  # this job too. Only the immutable input ID used above may become a distribution.
+  native:
+    name: Stream Windows entry, shared controls and session tests
+    needs: [build, exploration, windows, seek-media, seek]
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 5
+    env:
+      RETAIN: >-
+        ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+             contains(github.event.pull_request.body, '[relay-diagnostics]')) }}
+    steps:
+      - name: Require every selected check to pass
+        shell: pwsh
+        env:
+          BUILD: ${{ needs.build.result }}
+          WINDOWS_TESTS: ${{ needs.windows.result }}
+          DELIVERY: ${{ needs.exploration.result }}
+          MEDIA: ${{ needs.seek-media.result }}
+          SEEK: ${{ needs.seek.result }}
+          EXPECT_SEEK: >-
+            ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+                contains(github.event.pull_request.body, '[seek-diagnostics]') && 'success' || 'skipped' }}
+        run: |
+          if ($env:BUILD -cne 'success' -or $env:WINDOWS_TESTS -cne 'success' -or $env:DELIVERY -cne 'success' -or
+              $env:MEDIA -cne $env:EXPECT_SEEK -or $env:SEEK -cne $env:EXPECT_SEEK) {
+            throw 'Incomplete Stream verification'
+          }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: env.RETAIN == 'true'
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: dist
+      - name: Verify the Windows-tested distribution and write its checksum
+        id: verified
+        if: env.RETAIN == 'true'
+        shell: pwsh
+        env:
+          SHA256: ${{ needs.build.outputs.archive }}
+        run: |
+          $file = 'BloodCue-Stream-win-x64.zip'
+          if ($env:SHA256 -cnotmatch '^[a-f0-9]{64}$' -or
+              (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$file").Hash -ne $env:SHA256) {
+            throw 'The Windows-tested archive differs from the Linux build.'
+          }
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist/SHA256SUMS.txt'), "$env:SHA256  $file`n", [Text.Encoding]::ASCII)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.verified.outcome == 'success' && github.event_name == 'push'
+        with:
+          name: stream-windows-${{ github.sha }}
+          path: |
+            dist/BloodCue-Stream-win-x64.zip
+            dist/SHA256SUMS.txt
+          retention-days: 1
+          if-no-files-found: error
+      - name: Retain the tested diagnostic build without fixture routes or test media
+        if: steps.verified.outcome == 'success' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: stream-diagnostics-${{ github.event.pull_request.head.sha }}
+          path: |
+            dist/BloodCue-Stream-win-x64.zip
+            dist/SHA256SUMS.txt
           retention-days: 7
           if-no-files-found: error
