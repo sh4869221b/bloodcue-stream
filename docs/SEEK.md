@@ -55,6 +55,8 @@
 
 ## 再現方法
 
+ここからは 216 秒の合成動画を使った個別計測の手順です。現在の CI ではこの動画や計測用の成果物を作りません。時刻変換やシーク位置の計算、重なった受信量の集計は単体テストで、実際の Windows デコーダーでのシークは短い合成動画で検査します。
+
 PR の同じコミットを Linux と Windows x64 の両方でチェックアウトし、`git submodule update --init` で固定した Core を使います。検証用の作業コピーを使ってください。[ビルド手順](BUILD.md) のツール設定を行い、Linux 側で以下を実行します。`ci-player.sh` は `dist` のないクリーンな作業コピーを使います。
 
 ~~~bash
@@ -68,7 +70,7 @@ python3 tests/seek_origin.py dist/seek-hls
 sha256sum dist/BloodCueStreamProbe.exe dist/seek-hls/manifest.json
 ~~~
 
-Windows 側に `dist/BloodCueStreamProbe.exe` と `dist/seek-hls/` を移します。CI を使う場合は同一 run の `stream-x64-test-…` と `stream-seek-hls-…` をそれぞれ `dist` と `dist/seek-hls` に展開します。`$probeHash` と `$manifestHash` には出力した SHA-256 を小文字で渡します。ハッシュ検証の後、毎回新しい一時プロファイルで試験します。
+Windows 側に `dist/BloodCueStreamProbe.exe` と `dist/seek-hls/` を移します。両方とも上の手順で同じ作業コピーから生成してください。`$probeHash` と `$manifestHash` には出力した SHA-256 を小文字で渡します。ハッシュ検証の後、毎回新しい一時プロファイルで試験します。
 
 ~~~powershell
 python tests/hls_seek.py --probe-sha $probeHash --manifest-sha $manifestHash --runs 3

@@ -11,10 +11,8 @@ priv fn stream_probe() -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     defer {Win.unco()}
     if Win.mf_start(0x20070,0)<0 {return 3u8}
     defer {let _=Win.mf_stop()}
-    if env("BLOODCUE_PROFILE_STEP")=="expiry" {return expiry_probe(q)}
     if env("BLOODCUE_PROFILE_STEP")=="play" {return probe_journey(q)}
     if env("BLOODCUE_PROFILE_STEP")!="" {return session_probe(q)}
-    if env("BLOODCUE_CATALOG")=="1" {return probe_collection(q)}
     if env("BLOODCUE_ENGINE")=="decode" {return probe_decoder(q)}
     if env("BLOODCUE_ENGINE")=="1" {return probe_engine(q)}
     if env("BLOODCUE_DAILY")=="1" {return probe_daily(q)}
