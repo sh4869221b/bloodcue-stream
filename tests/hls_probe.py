@@ -17,6 +17,21 @@ from urllib.parse import urlsplit
 DECODE_MARKERS = {"engine=decoded-video", "engine=decoded-pcm", "engine=decoded-seek"}
 
 
+def wait_phase(proc, trace: Path, phase: str, seconds: int) -> None:
+    # A combined child still gets the original reader/decoder deadline.
+    # The marker follows cleanup. Only then start the relay's own clock.
+    marker = f"relay=after-{phase}".encode("ascii")
+    deadline = time.monotonic() + seconds
+    while proc.poll() is None:
+        if time.monotonic() >= deadline:
+            proc.kill()
+            raise TimeoutError(f"{phase} did not finish within {seconds}s")
+        if marker in trace.read_bytes().splitlines():
+            return
+        time.sleep(0.03)
+    raise RuntimeError(f"Probe stopped during {phase}, status {proc.poll()}")
+
+
 def wait_relay(proc, ready: Path, seconds: float) -> str:
     # A completed rename can be visible before Win32 releases the writer's
     # exclusive handle. Read the complete endpoint under the original timeout.
@@ -256,6 +271,8 @@ def launch(args, reader_port=None):
         with trace.open("wb") as out:
             proc = subprocess.Popen(cmd, env=env, stdout=out)
         try:
+            if control or args.suite:
+                wait_phase(proc, trace, env["BLOODCUE_RELAY"], 40 if control else 80)
             url = wait_relay(proc, ready, 30)
             if control:
                 result = hls_identity.read_movie(get, urlsplit(url))

@@ -8,6 +8,7 @@ priv fn stream_probe() -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if relay=="reader" {
         let rc=probe_identity(fixture_port)
         if rc!=0 {return rc}
+        log("relay=after-reader")
         return probe_relay(q)
     }
     if fixture_port!="" {return probe_identity(fixture_port)}
@@ -22,6 +23,7 @@ priv fn stream_probe() -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
         // the independent empty relay used for invalid and valid inputs.
         let rc=probe_decoder(q)
         if rc!=0 {return rc}
+        log("relay=after-decode")
         return probe_relay(q)
     }
     if env("BLOODCUE_PROFILE_STEP")=="play" {return probe_journey(q)}
