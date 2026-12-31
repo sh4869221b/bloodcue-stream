@@ -28,17 +28,18 @@ def wait_relay(proc, ready: Path, seconds: float) -> str:
     raise RuntimeError(f"Relay stopped before startup. Probe status {proc.poll()}")
 
 
-def fixture(dest: Path, identity=False, hd=None) -> None:
+def fixture(dest: Path, identity=False, hd=None, *, split_only=False) -> None:
     dest.mkdir(parents=True, exist_ok=False)
     clip = Path(__file__).resolve().parents[1] / "bloodcue-core/testdata/sync.mp4"
     if hd:
         clip = hd.resolve()
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(clip), "-c", "copy",
-                    "-hls_playlist_type", "vod", "-hls_time", "2", "-hls_segment_type", "fmp4",
-                    "-hls_segment_filename", "part%d.m4s", "index.m3u8"], cwd=dest, check=True)
-    assert len(list(dest.glob("part*.m4s"))) == 8
+    if not split_only:
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(clip), "-c", "copy",
+                        "-hls_playlist_type", "vod", "-hls_time", "2", "-hls_segment_type", "fmp4",
+                        "-hls_segment_filename", "part%d.m4s", "index.m3u8"], cwd=dest, check=True)
+        assert len(list(dest.glob("part*.m4s"))) == 8
 
-    # A second VOD fixture has a normal master with an alternate AAC
+    # The split VOD fixture has a normal master with an alternate AAC
     # rendition. All CMAF resources use the asset origin, for which the
     # delivery cookie must be absent. The test executable has no HTTP
     # transport for either upstream host. All bytes come from this clip.
@@ -159,7 +160,7 @@ def launch(args, control=False):
         media = directory / "mock-hls"
         source = args.fixture or (directory / "inputs")
         if not args.fixture:
-            fixture(source, args.identity)
+            fixture(source, args.identity, split_only=args.split)
         protected = args.identity and not control
         origin = source / "identity" if protected else source / "split" if args.split else source
         shutil.copytree(origin, media, ignore=shutil.ignore_patterns("split", "identity"))
@@ -281,7 +282,7 @@ if __name__ == "__main__":
     if opts.stall_ms and not (opts.decode or opts.journey):
         p.error("--stall-ms requires --decode or --journey")
     if opts.generate:
-        fixture(opts.generate.resolve(), identity=True, hd=opts.hd)
+        fixture(opts.generate.resolve(), identity=True, hd=opts.hd, split_only=opts.split)
     elif opts.exe:
         if opts.identity:
             opts.split = True

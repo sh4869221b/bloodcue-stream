@@ -311,3 +311,60 @@ test "a wide mvhd and mehd retain the scale, dates, flags and complete transform
         assert std.bytes.load_u64_be(header,32)==1234 && be(shorter,4)==1234
     }
 }
+
+// ISO BMFF metadata only. No encoded media or real-time waits are required
+// to test the delivery parser, 32-bit overflow or the audio gap limit.
+priv fn clock_init(scale:u64,kind:str) -> Vec<u8> {
+    let mvhd=Vec.filled<u8>(100,0)
+    put(mut mvhd,12,scale)
+    let tkhd=Vec.filled<u8>(84,0)
+    put(mut tkhd,12,1)
+    let mdhd=Vec.filled<u8>(24,0)
+    put(mut mdhd,12,if kind=="soun" {48000u64} else {90000u64})
+    let handler=Vec.filled<u8>(12,0)
+    put(mut handler,8,be(kind,0))
+    let mdia:Vec<u8>=[]
+    atom(mut mdia,"mdhd",mdhd)
+    atom(mut mdia,"hdlr",handler)
+    let track:Vec<u8>=[]
+    atom(mut track,"tkhd",tkhd)
+    atom(mut track,"mdia",mdia)
+    let trex=Vec.filled<u8>(24,0)
+    put(mut trex,4,1)
+    let mvex:Vec<u8>=[]
+    atom(mut mvex,"trex",trex)
+    let moov:Vec<u8>=[]
+    atom(mut moov,"mvhd",mvhd)
+    atom(mut moov,"trak",track)
+    atom(mut moov,"mvex",mvex)
+    let init:Vec<u8>=[]
+    atom(mut init,"ftyp","isom0000")
+    atom(mut init,"moov",moov)
+    move init
+}
+
+test "a 432 second split movie preserves its seek layout and admits at most two seconds of drift" {
+    let video=Rendition {init:1,duration:432000000}
+    for i in 0..72u64 {
+        video.parts.push(Part {index:i+1,start:i*6000000,duration:6000000})
+    }
+    let sound=clock_init(1000,"soun")
+    let timing=MovieTiming {}
+    for scale in [1000u64,10000000] {
+        let init=clock_init(scale,"vide")
+        for length in [429999999u64,430000000,432000000,434000000,434000001] {
+            let audio=video.clone()
+            audio.duration=length
+            audio.parts[71].duration=length-426000000
+            if length<430000000 || length>434000000 {
+                assert (try timed_movie(video,audio,init,sound,820000,mut timing)) is .Err(.DurationMismatch)
+            } else {
+                let movie=timed_movie(video,audio,init,sound,820000,mut timing)?
+                assert timing.ticks==432*scale && timing.source==0 && (timing.output==1)==(scale==10000000)
+                assert timing.video_hz==90000 && timing.audio_hz==48000
+                assert movie.duration==432000000 && movie.groups.len()==72 && movie.prefix.len()%65536==0
+                assert movie.groups[71].start==426000000 && movie.groups[71].end==72
+            }
+        }
+    }
+}

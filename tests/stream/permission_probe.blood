@@ -10,16 +10,14 @@ priv fn send_media(session:HttpSession,request:HttpsRequest,extra:str,accept_ran
 {
     check_request_since(session,started)?
     let stage=env("BLOODCUE_PROFILE_STEP")
-    if stage!="play" && !(stage=="automatic" && operation==.Grant) {fail .Cancelled}
+    if stage!="play" {fail .Cancelled}
     if operation==.Grant {
         if request.host!=browse.API || !extra.contains("X-Access-Right-Key: synthetic-access\r\n") || accept_range {fail .Status(403)}
         if request.path=="/v1/watch/sm10/access-rights/hls?actionTrackId=synthetic-track" {
             log("journey=permit-unauthorized")
             fail .Status(401)
         }
-        if request.path!="/v1/watch/sm9/access-rights/hls?actionTrackId=synthetic-track" &&
-            !(stage=="automatic" && request.path=="/v1/watch/sm17/access-rights/hls?actionTrackId=synthetic-track" &&
-                !extra.contains("Cookie:")) {fail .Status(403)}
+        if request.path!="/v1/watch/sm9/access-rights/hls?actionTrackId=synthetic-track" {fail .Status(403)}
         if extra.contains("Cookie: user_session=$PROBE_LOGIN\r\n") {log("journey=signed-grant")}
         else if !extra.contains("Cookie:") {log("journey=public-grant")}
         else {fail .Status(403)}
