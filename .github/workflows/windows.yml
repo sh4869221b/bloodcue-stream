@@ -105,15 +105,9 @@ jobs:
           git ls-tree HEAD bloodcue-core
           python3 bloodcue-core/tools/pin.py
       - name: Install verified build tools alongside FFmpeg and OpenSSL
-        run: |
-          source bloodcue-core/tools/ci-parallel.sh
-          media_tools() {
-            if ! command -v ffmpeg >/dev/null || ! command -v openssl >/dev/null; then
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends ffmpeg openssl
-            fi
-          }
-          ci_pair bloodcue-core/tools/ci-toolchain.sh media_tools
+        uses: ./bloodcue-core/tools/ci-setup
+        with:
+          hls: 'true'
       # Keep the full three-second budget per target free of setup and compiler load.
       - name: Explore delivery properties and compare VM and native release cases
         run: python3 -u bloodcue-core/tools/portable.py delivery
@@ -156,8 +150,8 @@ jobs:
           # v0.1.10 includes the matching UI, daily probe and frame reader.
           # Keep the separate stock ZIP playback baseline in daily.py.
           test "$(git -C before rev-parse HEAD:bloodcue-core)" = befef994bc160a3e8c0f43e5fb63c2d083abc12d
-          # Load the historical checkout's verified toolchain for this probe only.
-          (cd before && ../bloodcue-core/tools/ci-reference.sh)
+          # Verify the reference Blood, its notices and the same pinned Zig archive.
+          (cd before && ../bloodcue-core/tools/ci-toolchain.sh --reference)
           cp before/rebuild-*/BloodCueStreamProbe.exe dist/ReferenceProbe.exe
           echo "sha256=$(sha256sum dist/ReferenceProbe.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           python3 tests/hls_probe.py --generate dist/daily-hls --hd dist/daily-motion.mp4
@@ -175,7 +169,7 @@ jobs:
         run: |
           test "$(git -C stable-relay rev-parse HEAD:bloodcue-core)" = befef994bc160a3e8c0f43e5fb63c2d083abc12d
           # The v0.1.9 reference and its regex lock require Blood 0.0.26.
-          (cd stable-relay && ../bloodcue-core/tools/ci-reference.sh)
+          (cd stable-relay && ../bloodcue-core/tools/ci-toolchain.sh --reference)
           cp stable-relay/rebuild-*/BloodCueStreamProbe.exe dist/StableRelayProbe.exe
           echo "sha256=$(sha256sum dist/StableRelayProbe.exe | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           python3 tests/relay_diagnostics.py dist/relay-fixtures
