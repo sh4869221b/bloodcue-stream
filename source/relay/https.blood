@@ -5,6 +5,7 @@ namespace player
 /// redirect, automatic cookies, or credential logging on media requests.
 priv struct Permit {
     root:delivery.Resource,bid:str,scope:str="/"
+    gains:delivery.AudioGains=delivery.AudioGains.new()
     comments:Option<PlaybackComments>=.None
 }
 priv enum MediaRequest {
@@ -127,6 +128,7 @@ priv fn permit_stream(q:PlayQuery,cancel:u64) -> Permit
     } catch {e=>{relay_http_failure(.Watch,e);fail watch_problem(e,login is .Some(_))}}
     if login is .Some(_) && (browse.viewer_problem(raw,id) ?? .Some(.Invalid)) is .Some(issue) {fail issue}
     let .Some(right)=(delivery.access(raw,id,q.quality) ?? .None) else {fail .Unavailable}
+    let gains=std.mem.replace(mut right.gains,delivery.AudioGains.new())
     let query=MediaRequest.Grant {access:move right,id:id.clone(),login:login.clone()}
     let reply=try {media_response(session,query,ReadLane {})?} catch {e=>{
         relay_http_failure(.Grant,e)
@@ -137,6 +139,7 @@ priv fn permit_stream(q:PlayQuery,cancel:u64) -> Permit
     // Comment metadata is optional. A missing, invalid, or oversized
     // projection must never prevent authorized video and audio playback.
     grant.comments=playback_comments(raw,id,q.revision,issued)
+    grant.gains=move gains
     move grant
 }
 
@@ -186,13 +189,14 @@ priv fn stream_worker(block:u64) needs {Win,StreamNet,Cng,Callbacks,std.Unsafe} 
         fail e
     }}
     let comments=grant.comments.take()
+    let gains=std.mem.replace(mut grant.gains,delivery.AudioGains.new())
     // Keep one session for this permit only, separate from login/watch
     // traffic. Each request still sets its own host, scope and headers.
     let session=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
     defer {close_http(move session)}
     let reader=media_reader(block+COMMIT_LOCK) ?? MediaReader {}
     defer {close_reader_lane(mut reader)}
-    provide {Fragments.Https(grant,session,reader.lane)} {serve_stream(block,grant.root,q.notice,move comments)?}
+    provide {Fragments.Https(grant,session,reader.lane)} {serve_stream(block,grant.root,q.notice,move comments,move gains)?}
 }
 
 test "only the signed watch 401 is login evidence, never a permit or CDN status" {

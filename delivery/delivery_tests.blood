@@ -209,7 +209,7 @@ test "quality retains input order across a full list and enforces both limits" {
         rows.push(ChoiceFixture { id: "v$i", qualityLevel: i % 2, isAvailable: true })
     }
     let doc = std.json.encode(rows)
-    let videos = available(std.json.Cursor.new(doc))?
+    let videos = available(std.json.Cursor.new(doc),false)?
     assert videos.len() == 128
     for i in 0..64u64 {
         assert videos[i].id == "v${2 * i}" && videos[i + 64].id == "v${2 * i + 1}"
@@ -220,5 +220,5 @@ test "quality retains input order across a full list and enforces both limits" {
     }
     rows.push(ChoiceFixture { id: "hidden", qualityLevel: 0, isAvailable: false })
     let oversized = std.json.encode(rows)
-    assert available(std.json.Cursor.new(oversized))?.len() == 0
+    assert available(std.json.Cursor.new(oversized),false)?.len() == 0
 }

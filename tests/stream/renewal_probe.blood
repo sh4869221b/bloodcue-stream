@@ -30,7 +30,8 @@ priv fn refuse_playlist(job:Job,dir:str) -> bool needs {Win,std.Unsafe} {
         job.notice!=0 && Win.wait(job.notice,4000)==0 && !ready_job(job) && relay_state(job) is .Some(.Ready(_))
 }
 
-priv fn renew_preserved(app:App,at:u64,comments:u64,rev:u64) -> bool needs {Win} {
+priv fn renew_preserved(app:App,at:u64,comments:u64,rev:u64) -> bool needs {Win,std.Unsafe} {
+    check_programme_gain(app.p.a,0.3758374042884442f64.to_f32()) &&
     app.m.watch_id=="sm9" && app.m.rows.len()==2 && app.flow.revision==comments &&
         app.p.t.state==.Paused && app.p.t.media==at && app.p.t.speed==200 &&
         app.p.a.muted && !app.p.a.running && app.p.audio_ok && app.p.t.source==.Voice &&

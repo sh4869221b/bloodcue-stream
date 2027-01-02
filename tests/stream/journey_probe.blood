@@ -1,5 +1,13 @@
 namespace player
 
+// The signed and guest Watch fixtures intentionally disagree. Require
+// the multiplier on the very first voice, after refresh and at 2x.
+priv fn check_programme_gain(a:Audio,gain:f32) -> bool needs {std.Unsafe} {
+    if a.voice==0 || a.level.official!=.Some(gain) || !a.level.enabled || a.level.gain!=1.0 {return false}
+    let expected=if a.muted {0.0f32} else {a.volume.to_f32()/100.0*gain}
+    output_gain(a)==expected && (a.master!=0 || sink_volume(a)==expected)
+}
+
 priv fn cancel_slow_delivery(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let delay=fragment_delay()
     if delay==0 || !advance_test(mut app,700) || app.p.a.master!=0 || !probe_pcm_progress(app.p) {return false}
@@ -66,6 +74,7 @@ priv fn check_quality(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} 
         app.flow.revision!=comments || app.m.heat.counts.len()==0 || child_hwnd(app,COMMENT_LIST)!=list {return false}
     let i=child_index(app,COMMENT_LIST)
     if i>=app.windows.len() || app.windows[i].reading.follow || app.windows[i].selected!=0 {return false}
+    if !check_programme_gain(app.p.a,0.3758374042884442f64.to_f32()) {return false}
     log("journey=quality-position-voice-comments")
     save_state(mut app)
     let disk=app.source_store.raw.clone()
@@ -119,6 +128,13 @@ priv fn probe_journey(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if app.m.rows.len()!=2 || app.m.heat.counts.len()==0 || app.p.overlay.track.cues.len()!=2 || !no_browser(app) ||
         app.flow.source!=.Loaded(.Session) || app.flow.display_login!=issued_login(app.account) ||
         app.saves.last!=0 || app.flow.seed || app.flow.playback is .Some(_) {return 106u8}
+    let gain=0.3758374042884442f64.to_f32()
+    if !check_programme_gain(app.p.a,gain) || app.p.a.muted || app.p.a.volume==0 {return 127u8}
+    let manual=app.p.a.volume.to_f32()/100.0
+    if !enable_auto_volume(mut app.p.a,false) || output_gain(app.p.a)!=manual ||
+        (app.p.a.master==0 && sink_volume(app.p.a)!=manual) ||
+        !enable_auto_volume(mut app.p.a,true) || !check_programme_gain(app.p.a,gain) {return 128u8}
+    log("journey=video-gain-and-manual-volume")
     log("journey=double-click-native-stream-audio-comments")
     if env("BLOODCUE_ENGINE")=="stall" && !cancel_slow_delivery(mut app) {return 125u8}
     if !check_quality(mut app) {return 107u8}
@@ -132,6 +148,8 @@ priv fn probe_journey(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
         app.m.rows.len()!=2 || app.sources.live_login is .Some(_) || signed_in(app.account) ||
         app.flow.source!=.Loaded(.Public) || app.flow.playback is .Some(_) || app.saves.last!=1 ||
         !no_browser(app) {return 124u8}
+    if !check_programme_gain(app.p.a,1.0) {return 129u8}
+    log("journey=public-video-gain-unity")
     log("journey=public-playback-no-webview")
     0u8
 }

@@ -98,7 +98,7 @@ pub fn serve_demo(block:u64) -> u32 {
         let port=env("BLOODCUE_SEEK_PORT")
         if port!="" {return seek_relay(block,root,port)}
         provide {Fragments.Fixture(directory)} {
-            if (try serve_stream(block,root,0,.None)) is .Err(e) {
+            if (try serve_stream(block,root,0,.None,delivery.AudioGains.new())) is .Err(e) {
                 publish_relay(block,.Failed(e))
                 return 3u32
             }

@@ -3,7 +3,7 @@ namespace delivery
 /// A presentation only holds opaque route indices. A reference from the
 /// playlist must already have passed rewrite(), including its origin checks.
 @derive(Copy)
-pub struct Variant { video:u64,audio:u64=0,bandwidth:u64=0 }
+pub struct Variant { video:u64,audio:u64=0,bandwidth:u64=0,gain:Option<f32>=.None }
 @derive(Copy)
 pub struct Part { index:u64, start:u64, duration:u64, protection:Protection=.Clear }
 pub struct Rendition { independent:bool=false,init:u64=0,init_protection:Protection=.Clear, parts:Vec<Part>=[], duration:u64=0 }
@@ -43,11 +43,12 @@ pub fn variant(t:Routes,text:str) -> Option<Variant> {
             if !playlist(t.items[video]) {return .None}
         }
     }
-    if info=="" {return .Some(Variant {video:0})}
+    let gain=selected_gain(t.gains,"")
+    if info=="" {return .Some(Variant {video:0,gain})}
     if video==0 {return .None}
     let bandwidth=decimal(field_value(info,"BANDWIDTH") ?? "") ?? return .None
     if bandwidth==0 || bandwidth>1000000000 {return .None}
-    let result=Variant {video,bandwidth}
+    let result=Variant {video,bandwidth,gain}
     let .Some(group)=field_value(info,"AUDIO") else {return .Some(result)}
     for line in lines {
         if !line.starts_with("#EXT-X-MEDIA:") || (field_value(line,"TYPE") ?? "")!="AUDIO" ||
@@ -55,8 +56,12 @@ pub fn variant(t:Routes,text:str) -> Option<Variant> {
         let .Some(uri)=field_value(line,"URI") else {return .Some(result)}
         let audio=route_index(t,uri)?
         if !playlist(t.items[audio]) || audio==video {return .None}
-        if result.audio==0 {result.audio=audio}
-        if (field_value(line,"DEFAULT") ?? "")=="YES" {result.audio=audio;break}
+        let preferred=(field_value(line,"DEFAULT") ?? "")=="YES"
+        if result.audio==0 || preferred {
+            result.audio=audio
+            result.gain=selected_gain(t.gains,field_value(line,"STABLE-RENDITION-ID") ?? "")
+        }
+        if preferred {break}
     }
     if result.audio==0 {return .None}
     .Some(result)

@@ -1,0 +1,60 @@
+namespace delivery
+
+priv fn watch_levels(low:str,high:str) -> str {
+    FIXTURE.replace(r#""id":"a1""#,"\"id\":\"a1\",\"loudnessCollection\":$low")
+        .replace(r#""id":"a2""#,"\"id\":\"a2\",\"loudnessCollection\":$high")
+}
+
+test "video gain follows permitted audio quality and never enters the access grant" {
+    let level=r#"[{"type":"ad","value":0.25},{"type":"video","value":0.3758374042884442}]"#
+    let unity=r#"[{"type":"video","value":1}]"#
+    let doc=watch_levels(level,unity)
+    let economy=access(doc,"sm9",.Economy)?.get()?
+    let highest=access(doc,"sm9",.Highest)?.get()?
+    assert economy.body==access(FIXTURE,"sm9",.Economy)?.get()?.body
+    assert highest.body==access(FIXTURE,"sm9",.Highest)?.get()?.body
+    assert selected_gain(economy.gains,"").get()?==0.3758374042884442f64.to_f32()
+    assert selected_gain(highest.gains,"")==.Some(1.0f32)
+    let automatic=access(watch_levels(level,level),"sm9",.Auto)?.get()?
+    assert selected_gain(automatic.gains,"")==selected_gain(economy.gains,"")
+}
+
+test "video gain ignores invalid or missing optional metadata without losing playback" {
+    let original=access(FIXTURE,"sm9",.Auto)?.get()?
+    assert selected_gain(original.gains,"") is .None
+    let repeated=watch_levels(r#"[{"type":"video","value":1}],"loudnessCollection":[]"#,"[]")
+    let grant=access(repeated,"sm9",.Economy)?.get()?
+    assert selected_gain(grant.gains,"") is .None
+    assert access(repeated.replace(r#""id":"a1""#,r#""id":"a1","id":"a2""#),"sm9",.Economy)? is .None
+    for invalid in ["null","0","{}","[]",r#"[{"type":"ad","value":0.4}]"#,
+        r#"[{"type":"video","value":1},{"type":"video","value":0.2}]"#,
+        r#"[{"type":"video","value":0.8,"value":0.4}]"#,
+        r#"[{"type":"video","value":-3}]"#,r#"[{"type":"video","value":0}]"#,
+        r#"[{"type":"video","value":1.00000001}]"#,r#"[{"type":"video","value":1e999}]"#,
+        r#"[{"type":"video","value":"0.4"}]"#,r#"[{"type":"video","value":false}]"#,
+        r#"[{"type":"video"}]"#] {
+        let doc=watch_levels(invalid,r#"[{"type":"video","value":0.6}]"#)
+        let grant=access(doc,"sm9",.Auto)?.get()?
+        assert grant.body==original.body && selected_gain(grant.gains,"") is .None
+        assert selected_gain(grant.gains,"a1") is .None
+        assert selected_gain(grant.gains,"a2")==.Some(0.6f32)
+    }
+}
+
+test "video gain uses the selected HLS audio rendition and declines ambiguous mappings" {
+    let root=initial(TEST_ROOT).get()?
+    let t=routes(root,45300,TEST_KEY).get()?
+    let doc=watch_levels(r#"[{"type":"video","value":1}]"#,r#"[{"type":"video","value":0.38356127181976}]"#)
+    let grant=access(doc,"sm9",.Auto)?.get()?
+    t.gains=grant.gains
+    let one="#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"main\",STABLE-RENDITION-ID=\"a1\",URI=\"first.m3u8\""
+    let two="#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"main\",STABLE-RENDITION-ID=\"a2\",DEFAULT=YES,URI=\"second.m3u8\""
+    let video="#EXT-X-STREAM-INF:BANDWIDTH=500000,AUDIO=\"main\"\nv.m3u8"
+    let master=rewrite(mut t,root,"#EXTM3U\n$one\n$two\n$video").get()?
+    let preferred=variant(t,master).get()?
+    assert preferred.audio==2 && preferred.gain==.Some(0.38356127181976f64.to_f32())
+    assert variant(t,master.replace("DEFAULT=YES","DEFAULT=NO")).get()?.gain==.Some(1.0f32)
+    assert variant(t,master.replace("STABLE-RENDITION-ID","NAME")).get()?.gain is .None
+    assert variant(t,master.replace("a2","other")).get()?.gain is .None
+    assert variant(t,"#EXTM3U").get()?.gain is .None
+}

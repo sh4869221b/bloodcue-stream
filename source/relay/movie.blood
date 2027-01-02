@@ -10,6 +10,7 @@ priv struct WindowRead {id:u64,view:u64,offset:u64=0,first:bool=true,indexing:bo
 priv struct Transfer { peer:u64,position:u64,end:u64,start:u64=0,status:u32=200,serial:u64=0,view:u64=0 }
 priv struct MovieRelay {
     observe:bool=false
+    initial_gain:f32=0.0
     opening:Option<Landing>=.None
     state:ViewState=ViewState {}
     live:MovieView=MovieView {}
@@ -47,7 +48,7 @@ priv fn media_part(t:delivery.Routes,mut keys:IdentityKeys,index:u64,protection:
     }
 }
 
-priv fn load_movie(mut t:delivery.Routes,mut keys:IdentityKeys,mut trace:RelayTrace) -> delivery.Movie
+priv fn load_movie(mut t:delivery.Routes,mut keys:IdentityKeys,mut trace:RelayTrace) -> (delivery.Movie,f32)
     needs {Fragments,Win,Cng} fails {browse.Failure}
 {
     trace=RelayTrace {enabled:trace.enabled}
@@ -85,7 +86,7 @@ priv fn load_movie(mut t:delivery.Routes,mut keys:IdentityKeys,mut trace:RelayTr
         log("relaydiag=duration video_scale=${timing.video_scale} audio_scale=${timing.audio_scale} video_hz=${timing.video_hz} audio_hz=${timing.audio_hz} mvhd_in=${timing.source} mvhd_out=${timing.output} ticks=${timing.ticks}")
     }
     match result {
-        .Ok(m)=>move m
+        .Ok(m)=>(move m,choice.gain ?? 0.0)
         .Err(issue)=>{trace.phase=.Movie(issue);fail .Unavailable}
     }
 }
@@ -191,7 +192,7 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
         // A failure leaves no partially initialized layout for the next GET.
         errdefer {close_keys(mut relay.keys)}
         if relay.blocked is .Some(reason) {fail reason}
-        let layout=load_movie(mut t,mut relay.keys,mut relay.trace)?
+        let (layout,gain)=load_movie(mut t,mut relay.keys,mut relay.trace)?
         let clocks:Vec<delivery.TrackClock>=[]
         if relay.observe {
             log("seekdiag=window us=${std.perf.now_ns()/1000} id=${relay.serial} view=0 index=false group=0 offset=0 hit=false first=0 end=${layout.groups[0].end}")
@@ -203,6 +204,7 @@ priv fn begin_movie(conn:u64,cancel:u64,mut t:delivery.Routes,mut relay:MovieRel
         }
         relay.clocks=move clocks
         relay.cache.push(move first)
+        relay.initial_gain=gain
         relay.layout=move layout
     }
     relay.trace=RelayTrace {enabled:relay.trace.enabled,phase:.Range}
