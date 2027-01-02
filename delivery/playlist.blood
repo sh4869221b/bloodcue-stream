@@ -9,6 +9,7 @@ pub struct Routes {
     by_uri:Map<str,u64>=Map.new()
     bytes:u64=0
     keyed:bool=false
+    gains:AudioGains=AudioGains.new()
 }
 pub fn target(t:Routes,i:u64) -> str {
     if i>=t.items.len() || t.items[i].key_only {return ""}

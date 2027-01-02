@@ -57,7 +57,7 @@ priv fn seek_relay(block:u64,root:delivery.Resource,value:str) -> u32 needs {Win
     let reader=media_reader(block+COMMIT_LOCK) ?? return 6u32
     defer {close_reader_lane(mut reader)}
     provide {Fragments.SeekOrigin(session,port.to_u16(),reader.lane)} {
-        if (try serve_stream(block,root,0,.None)) is .Err(e) {
+        if (try serve_stream(block,root,0,.None,delivery.AudioGains.new())) is .Err(e) {
             publish_relay(block,.Failed(e))
             return 5u32
         }

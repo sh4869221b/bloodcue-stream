@@ -13,15 +13,63 @@ pub struct Access {
     path:str
     right:str
     body:str
+    gains:AudioGains
 }
-priv struct Track {id:str, level:u64}
+priv struct Track {id:str, level:u64, gain:Option<f32>=.None}
+
+/// Only the audio IDs in this exact access request are candidates.
+/// No gain is inferred from quality order, a URL or a display name.
+pub struct AudioGains {priv tracks:Vec<Track>=[]}
+pub fn AudioGains.new() -> AudioGains {AudioGains {}}
+
+priv fn selected_gain(gains:AudioGains,id:str) -> Option<f32> {
+    if gains.tracks.len()==0 {return .None}
+    let first=gains.tracks[0].gain
+    let same=true
+    for row in gains.tracks {
+        if row.id==id {return row.gain}
+        if row.gain!=first {same=false}
+    }
+    if same {first} else {.None}
+}
+
+// Optional Watch metadata. Bad, conflicting or absent programme levels
+// disable only the hint. Advertising metadata never supplies a gain.
+priv fn video_gain(row:std.json.Cursor) -> Option<f32> fails {std.json.Bad} {
+    let .Some(items)=row.opt_field("loudnessCollection")? else {return .None}
+    let gain:Option<f32>=.None
+    for _ in 0..32 {
+        let .Some(item)=items.next_elem()? else {return gain}
+        if !(item.kind()? is .Object) {continue}
+        let .Some(kind)=item.opt_field("type")? else {continue}
+        if (kind.as_str() ?? "")!="video" {continue}
+        if gain is .Some(_) || !bloodcue.unique_fields(item)? {return .None}
+        let value=item.field("value")?.as_f64()?
+        if !(value>0.0 && value<=1.0) || value.to_f32()<=0.0 {return .None}
+        gain=.Some(value.to_f32())
+    }
+    .None
+}
 
 priv fn token(value:str,max:u64) -> bool {
     if value=="" || value.len()>max {return false}
     for c in value.chars() {if c<33 || c>126 {return false}}
     true
 }
-priv fn available(input:std.json.Cursor) -> Vec<Track> fails {std.json.Bad} {
+// A repeated optional collection cannot select a multiplier. Retain
+// the ordinary duplicate checks and field budget for the grant itself.
+priv fn only_gain_repeated(input:std.json.Cursor) -> bool fails {std.json.Bad} {
+    let fields=input
+    let seen:Set<str>=Set.new()
+    for _ in 0..256 {
+        let .Some(f)=fields.next_field()? else {return true}
+        let key=f.key_str()?
+        if key!="loudnessCollection" && !bloodcue.accept_field(mut seen,move key) {return false}
+    }
+    fields.next_field()? is .None
+}
+
+priv fn available(input:std.json.Cursor,audio:bool) -> Vec<Track> fails {std.json.Bad} {
     let list=input
     let rows:Vec<Track>=[]
     let seen:Set<str>=Set.new()
@@ -29,13 +77,16 @@ priv fn available(input:std.json.Cursor) -> Vec<Track> fails {std.json.Bad} {
     loop {
         let .Some(x)=list.next_elem()? else {break}
         count+=1
-        if count>128 || !bloodcue.unique_fields(x)? {return []}
+        if count>128 {return []}
+        let unique=bloodcue.unique_fields(x)?
+        if !unique && (!audio || !only_gain_repeated(x)?) {return []}
         if !(x.field("isAvailable")?.as_bool()?) {continue}
         let id=x.field("id")?.as_str()?
         if !token(id,192) || !seen.insert_str_view(id) {continue}
         let level=x.field("qualityLevel")?.as_u64()?
         if level>1000000 {return []}
-        rows.push(Track {id,level})
+        let gain:Option<f32>=if audio && unique {video_gain(x) ?? .None} else {.None}
+        rows.push(Track {id,level,gain})
     }
     // Tied quality levels keep the service's original preference.
     rows.sort_by_key {t=>t.level}
@@ -81,10 +132,16 @@ pub fn access(bytes:[u8],id:str,q:Quality) -> Option<Access> fails {std.json.Bad
     let track=client.field("watchTrackId")?.as_str()?
     let right=domand.field("accessRightKey")?.as_str()?
     if !token(right,16384) || !token(track,512) {return .None}
-    let .Some(body)=outputs(available(domand.field("videos")?)?,available(domand.field("audios")?)?,q)
-        else {return .None}
+    let videos=available(domand.field("videos")?,false)?
+    let audios=available(domand.field("audios")?,true)?
+    let .Some(body)=outputs(videos,audios,q) else {return .None}
     if !src.at_end() {return .None}
-    .Some(Access {path:"/v1/watch/$id/access-rights/hls?actionTrackId=${browse.component(track)}",right,body})
+    let gains=AudioGains {tracks:match q {
+        .Auto => move audios
+        .Economy => [audios[0].clone()]
+        .Highest => [audios[audios.len()-1].clone()]
+    }}
+    .Some(Access {path:"/v1/watch/$id/access-rights/hls?actionTrackId=${browse.component(track)}",right,body,gains})
 }
 
 pub fn granted(bytes:[u8]) -> Option<str> fails {std.json.Bad} {

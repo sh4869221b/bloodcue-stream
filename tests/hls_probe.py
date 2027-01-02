@@ -243,7 +243,8 @@ def launch(args, reader_port=None):
             if args.decode:
                 required = DECODE_MARKERS
             if args.journey:
-                required = {"journey=public-launch-after-check-failure", "journey=reconnect-released-dialog-pause",
+                required = {"journey=video-gain-and-manual-volume", "journey=public-video-gain-unity",
+                            "journey=public-launch-after-check-failure", "journey=reconnect-released-dialog-pause",
                             "journey=stream-reselect-kept-position", "journey=signed-grant", "journey=public-grant", "journey=expired-media-url",
                             "journey=renewed-native-no-login", "journey=manual-reconnect-kept-state",
                             "journey=permit-unauthorized", "journey=permit-401-kept-session",

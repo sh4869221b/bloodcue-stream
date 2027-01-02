@@ -50,7 +50,8 @@ priv fn relay_state(job:Job) -> Option<RelayState> needs {Win,std.Unsafe} {
     .None
 }
 
-priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64,move comments:Option<PlaybackComments>) needs {Win,StreamNet,Fragments,Cng,std.Unsafe} fails {browse.Failure} {
+priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64,move comments:Option<PlaybackComments>,
+                     move gains:delivery.AudioGains) needs {Win,StreamNet,Fragments,Cng,std.Unsafe} fails {browse.Failure} {
     let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
     let secret=random_job_key()
     if secret.len()!=64 {fail .Network}
@@ -62,6 +63,7 @@ priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64,move comments:O
     defer {let _=StreamNet.close(fd)}
     let .Some(port)=listen_local(fd) else {fail .Network}
     let .Some(t)=delivery.routes(root,port,secret[0..48].clone()) else {fail .Invalid}
+    t.gains=move gains
     let relay=MovieRelay {}
     relay.trace.enabled=env("BLOOD_TRACE")=="1"
     relay.observe=PROBE_ROUTES && relay.trace.enabled && env("BLOODCUE_SEEK_PORT")!=""
@@ -82,10 +84,11 @@ priv fn serve_stream(block:u64,root:delivery.Resource,notice:u64,move comments:O
         if (try serve_peer(fd,cancel,mut t,mut relay)) is .Err(.Refused) && notice!=0 {
             let _=Win.signal(notice)
         }
-        // No sample bytes have been sent yet on the first movie GET.
-        // Leave the ordinary reader enabled on unindexed streams.
-        if !advertised && relay.opening is .Some(_) {
-            publish_view(block+COMMIT_LOCK,ViewState {supported:true})
+        // begin_movie only queued the transfer. Publish the selected
+        // audio gain before pump_clients can send samples, even when
+        // the ordinary reader has no alternate seek views.
+        if !advertised && relay.layout.size!=0 {
+            publish_view(block+COMMIT_LOCK,ViewState {supported:relay.opening is .Some(_),initial_gain:relay.initial_gain})
             advertised=true
         }
     }
